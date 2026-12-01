@@ -163,6 +163,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <button id="btnStartProxy" class="btn btn-secondary" type="button" onclick="vpnAction('start-proxy')" data-i18n="btnStartProxy">Start Local Proxy (7890)</button>
       <button id="btnStopVpn" class="btn btn-danger" type="button" onclick="vpnAction('stop')" data-i18n="btnStopVpn">Stop</button>
       <button id="btnTestVpn" class="btn btn-secondary" type="button" onclick="vpnTest()" data-i18n="btnTestVpn">Test Exit IP</button>
+      <button id="btnTestAg" class="btn btn-secondary" type="button" onclick="vpnTestAntigravity()" data-i18n="btnTestAg">Test Antigravity &amp; Google</button>
     </div>
     <div id="vpnActionMsg" class="status"></div>
     <div id="mihomoInstallWrap" style="display:none; margin-top:12px;">
@@ -252,6 +253,7 @@ const I18N = {
     btnStartProxy: "Start Local Proxy (7890)",
     btnStopVpn: "Stop",
     btnTestVpn: "Test Exit IP",
+    btnTestAg: "Test Antigravity & Google",
     btnInstallMihomo: "Install Mihomo Automatically (Homebrew)",
     deploying: "Deploying Worker to Cloudflare...",
     needKey: "Please enter your Cloudflare API Key or Token.",
@@ -293,6 +295,7 @@ const I18N = {
     btnStartProxy: "روشن کردن پروکسی محلی (7890)",
     btnStopVpn: "توقف",
     btnTestVpn: "تست IP خروجی",
+    btnTestAg: "تست اتصال آنتی‌گراویتی و گوگل",
     btnInstallMihomo: "نصب خودکار Mihomo (از طریق Homebrew)",
     deploying: "در حال دیپلوی ورکر روی کلودفلر...",
     needKey: "لطفاً API Key یا Token کلودفلر را وارد کنید.",
@@ -568,6 +571,21 @@ async function vpnTest() {
   }
 }
 
+async function vpnTestAntigravity() {
+  const msg = document.getElementById("vpnActionMsg");
+  msg.className = "status";
+  msg.textContent = currentLang === "fa" ? "در حال تست سرویس‌های آنتی‌گراویتی و گوگل..." : "Testing Antigravity & Google endpoints...";
+  try {
+    const res = await fetch("/api/vpn/test-antigravity");
+    const data = await res.json();
+    msg.className = data.allOk ? "status ok" : "status err";
+    msg.textContent = (data.results || []).join("\n") || data.error || "Failed";
+  } catch (e) {
+    msg.className = "status err";
+    msg.textContent = e.message;
+  }
+}
+
 applyLang();
 loadHistory();
 refreshVpnStatus();
@@ -642,6 +660,40 @@ class WizardHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"output": out})
             except Exception as e:
                 self._send_json(400, {"error": f"Proxy test failed (start proxy/TUN first): {e}"})
+            return
+
+        if path == "/api/vpn/test-antigravity":
+            import time as _time
+            import urllib.error as _uerr
+            proxy_handler = urllib.request.ProxyHandler({"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"})
+            opener = urllib.request.build_opener(proxy_handler)
+            targets = [
+                ("Google", "https://www.google.com/generate_204"),
+                ("Google OAuth", "https://accounts.google.com/"),
+                ("Gemini API", "https://generativelanguage.googleapis.com/"),
+                ("Antigravity (CloudCode)", "https://daily-cloudcode-pa.googleapis.com/"),
+            ]
+            lines = []
+            all_ok = True
+            for label, url in targets:
+                t0 = _time.perf_counter()
+                try:
+                    req = urllib.request.Request(url, method="GET")
+                    with opener.open(req, timeout=10) as resp:
+                        ms = round((_time.perf_counter() - t0) * 1000)
+                        lines.append(f"[OK] {label}: HTTP {resp.status} ({ms} ms)")
+                except _uerr.HTTPError as he:
+                    ms = round((_time.perf_counter() - t0) * 1000)
+                    # 404/401 on root API endpoints means reachable and NOT geo-blocked (403 = blocked)
+                    if he.code in (400, 401, 404):
+                        lines.append(f"[OK] {label}: Reachable (HTTP {he.code}, {ms} ms)")
+                    else:
+                        all_ok = False
+                        lines.append(f"[BLOCKED/ERR] {label}: HTTP {he.code} ({ms} ms)")
+                except Exception as ex:
+                    all_ok = False
+                    lines.append(f"[FAIL] {label}: {ex}")
+            self._send_json(200 if all_ok else 400, {"allOk": all_ok, "results": lines})
             return
 
         if path == "/api/history":
@@ -728,7 +780,7 @@ class WizardHandler(BaseHTTPRequestHandler):
                 return
             if platform.system() == "Darwin":
                 import time
-                cmd = f"'{mihomo_bin}' -d '{OUTPUT_DIR}' -f '{cfg}' </dev/null >'{log_file}' 2>&1 & PID=\\$!; echo \\$PID >'{pid_file}'; chown {os.getuid()}:{os.getgid()} '{pid_file}' '{log_file}'"
+                cmd = f"'{mihomo_bin}' -d '{OUTPUT_DIR}' -f '{cfg}' </dev/null >'{log_file}' 2>&1 & echo $! >'{pid_file}'; chown {os.getuid()}:{os.getgid()} '{pid_file}' '{log_file}'"
                 osa = f'do shell script "{cmd}" with administrator privileges'
                 res = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True)
                 if res.returncode != 0:
