@@ -12,6 +12,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from qr import to_svg
+from scanner import find_clean_ips
 from setup import (
     HISTORY_FILE,
     OUTPUT_DIR,
@@ -180,7 +181,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="row">
         <label data-i18n="cleanIpLabel">Clean Cloudflare IP (optional)</label>
-        <input id="cleanIp" data-ph="cleanIpPh" placeholder="Leave blank to use worker domain" />
+        <div style="display:flex; gap:8px;">
+          <input id="cleanIp" data-ph="cleanIpPh" placeholder="Leave blank to use worker domain" />
+          <button id="scanBtn" class="btn btn-secondary" style="white-space:nowrap;" type="button" onclick="scanCleanIp()" data-i18n="scanBtn">Scan IP</button>
+        </div>
+        <div id="scanMsg" class="hint" style="margin-top:4px;"></div>
       </div>
     </div>
 
@@ -214,6 +219,8 @@ const I18N = {
     proxyIpPh: "Leave blank if not needed",
     cleanIpLabel: "Clean Cloudflare IP (optional)",
     cleanIpPh: "Leave blank to use worker domain",
+    scanBtn: "Scan IP",
+    scanning: "Scanning Cloudflare edge IPs...",
     deployBtn: "Deploy Worker & Generate Config",
     deleteBtn: "Delete",
     copied: "VLESS URI copied to clipboard!",
@@ -243,6 +250,8 @@ const I18N = {
     proxyIpPh: "در صورت نیاز وارد کنید، وگرنه خالی بگذارید",
     cleanIpLabel: "IP تمیز کلودفلر (اختیاری)",
     cleanIpPh: "خالی بگذارید تا از آدرس ورکر استفاده شود",
+    scanBtn: "اسکن IP تمیز",
+    scanning: "در حال تست سریع‌ترین IP تمیز کلودفلر...",
     deployBtn: "دیپلوی ورکر و ساخت کانفیگ",
     deleteBtn: "حذف",
     copied: "لینک VLESS در کلیپ‌بورد کپی شد!",
@@ -384,6 +393,29 @@ async function discoverAccount() {
   }
 }
 
+async function scanCleanIp() {
+  const dict = I18N[currentLang];
+  const btn = document.getElementById("scanBtn");
+  const msg = document.getElementById("scanMsg");
+  const host = document.getElementById("customDomain").value.trim() || "cloudflare.com";
+  btn.disabled = true;
+  msg.textContent = dict.scanning;
+  try {
+    const res = await fetch(`/api/scan-ip?host=${encodeURIComponent(host)}`);
+    const data = await res.json();
+    if (data.bestIp) {
+      document.getElementById("cleanIp").value = data.bestIp;
+      msg.textContent = (data.results || []).slice(0, 3).map(r => `${r.ip} (${r.latency_ms}ms)`).join(" | ");
+    } else {
+      msg.textContent = "No reachable IP found.";
+    }
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function deployWorker() {
   const dict = I18N[currentLang];
   const btn = document.getElementById("deployBtn");
@@ -473,6 +505,13 @@ class WizardHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+
+        if path == "/api/scan-ip":
+            host = qs.get("host", ["cloudflare.com"])[0] or "cloudflare.com"
+            results = find_clean_ips(host, max_results=5)
+            best = results[0]["ip"] if results else ""
+            self._send_json(200, {"bestIp": best, "results": results})
             return
 
         if path == "/api/history":

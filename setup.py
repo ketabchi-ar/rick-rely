@@ -274,6 +274,7 @@ def main():
     parser.add_argument("--uuid", dest="worker_uuid", help="Custom UUID (auto-generated if omitted)")
     parser.add_argument("--proxy-ip", default="", help="Optional ProxyIP for Cloudflare-behind-Cloudflare sites")
     parser.add_argument("--clean-ip", default="", help="Optional Cloudflare Clean IP for client connection")
+    parser.add_argument("--auto-clean-ip", action="store_true", help="Auto-scan and select the fastest Clean Cloudflare IP")
     parser.add_argument("--gui", action="store_true", help="Launch graphical local web wizard")
     parser.add_argument("--yes", action="store_true", help="Non-interactive mode using provided/default values")
     args = parser.parse_args()
@@ -397,8 +398,22 @@ def main():
         sys.exit(1)
 
     clean_ip = args.clean_ip
-    if not args.yes and not clean_ip:
-        clean_ip = prompt_input(f"Optional Cloudflare Clean IP (Enter to use {active_host}): ", "")
+    if args.auto_clean_ip and not clean_ip:
+        from scanner import find_clean_ips
+        print("Scanning for fastest Clean Cloudflare IP...")
+        hits = find_clean_ips(active_host, max_results=3)
+        if hits:
+            clean_ip = hits[0]["ip"]
+            print(f"  -> Selected Clean IP: {clean_ip} ({hits[0]['latency_ms']} ms)")
+    elif not args.yes and not clean_ip:
+        clean_ip = prompt_input(f"Cloudflare Clean IP ('auto' to scan, Enter for {active_host}): ", "")
+        if clean_ip.lower() == "auto":
+            from scanner import find_clean_ips
+            print("Scanning for fastest Clean Cloudflare IP...")
+            hits = find_clean_ips(active_host, max_results=3)
+            clean_ip = hits[0]["ip"] if hits else ""
+            if clean_ip:
+                print(f"  -> Selected Clean IP: {clean_ip} ({hits[0]['latency_ms']} ms)")
 
     connect_host = clean_ip or active_host
 
