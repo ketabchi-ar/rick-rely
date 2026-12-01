@@ -5,8 +5,13 @@ Runs a local web UI to deploy to Cloudflare, manage config history, and generate
 """
 
 import json
+import os
+import platform
+import shutil
+import subprocess
 import threading
 import urllib.parse
+import urllib.request
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -145,6 +150,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <a id="dlProxy" class="btn btn-secondary" href="/download/mihomo-proxy-only.yaml" download="mihomo-proxy-only.yaml" data-i18n="dlProxy">Download Mihomo Proxy Config</a>
     </div>
     <div id="copyStatus" class="status"></div>
+    <div id="clientGuide" class="hint" style="margin-top:12px; line-height:1.7;" data-i18n="clientGuide"></div>
+  </div>
+
+  <div class="card">
+    <h3 data-i18n="vpnTitle">System VPN Control (No Extra App Needed with Mihomo)</h3>
+    <div id="vpnStatusText" class="hint" style="margin-bottom:12px;">...</div>
+    <div class="actions">
+      <button id="btnStartTun" class="btn btn-primary" style="width:auto;" type="button" onclick="vpnAction('start-tun')" data-i18n="btnStartTun">Start Full TUN VPN (macOS)</button>
+      <button id="btnStartProxy" class="btn btn-secondary" type="button" onclick="vpnAction('start-proxy')" data-i18n="btnStartProxy">Start Local Proxy (7890)</button>
+      <button id="btnStopVpn" class="btn btn-danger" type="button" onclick="vpnAction('stop')" data-i18n="btnStopVpn">Stop</button>
+      <button id="btnTestVpn" class="btn btn-secondary" type="button" onclick="vpnTest()" data-i18n="btnTestVpn">Test Exit IP</button>
+    </div>
+    <div id="vpnActionMsg" class="status"></div>
+    <div id="mihomoInstallHint" class="uri-box" style="display:none; margin-top:12px;">brew install mihomo</div>
   </div>
 
   <div class="card">
@@ -224,6 +243,12 @@ const I18N = {
     deployBtn: "Deploy Worker & Generate Config",
     deleteBtn: "Delete",
     copied: "VLESS URI copied to clipboard!",
+    clientGuide: "No Mihomo? Just scan the QR code or copy the VLESS URI into Streisand, Hiddify, V2RayTun, or V2Box, enable TUN/VPN mode inside the app, and connect.",
+    vpnTitle: "macOS System VPN Control (Mihomo)",
+    btnStartTun: "Start Full TUN VPN",
+    btnStartProxy: "Start Local Proxy (7890)",
+    btnStopVpn: "Stop",
+    btnTestVpn: "Test Exit IP",
     deploying: "Deploying Worker to Cloudflare...",
     needKey: "Please enter your Cloudflare API Key or Token.",
     checking: "Checking Cloudflare...",
@@ -255,6 +280,12 @@ const I18N = {
     deployBtn: "دیپلوی ورکر و ساخت کانفیگ",
     deleteBtn: "حذف",
     copied: "لینک VLESS در کلیپ‌بورد کپی شد!",
+    clientGuide: "اگر Mihomo ندارید: کافیست QR Code را اسکن یا لینک VLESS را در Streisand، Hiddify، V2RayTun یا V2Box وارد کنید، حالت TUN/VPN را در برنامه روشن کنید و وصل شوید.",
+    vpnTitle: "کنترل مستقیم VPN کل سیستم (با Mihomo)",
+    btnStartTun: "روشن کردن Full TUN VPN",
+    btnStartProxy: "روشن کردن پروکسی محلی (7890)",
+    btnStopVpn: "توقف",
+    btnTestVpn: "تست IP خروجی",
     deploying: "در حال دیپلوی ورکر روی کلودفلر...",
     needKey: "لطفاً API Key یا Token کلودفلر را وارد کنید.",
     checking: "در حال بررسی اکانت کلودفلر...",
@@ -468,8 +499,60 @@ function copyUri() {
   st.textContent = I18N[currentLang].copied;
 }
 
+async function refreshVpnStatus() {
+  try {
+    const res = await fetch("/api/vpn/status");
+    const data = await res.json();
+    const st = document.getElementById("vpnStatusText");
+    const hint = document.getElementById("mihomoInstallHint");
+    if (!data.mihomoInstalled) {
+      st.textContent = currentLang === "fa"
+        ? "Mihomo نصب نیست. می‌توانید از Streisand / Hiddify / V2RayTun استفاده کنید یا با دستور زیر نصبش کنید:"
+        : "Mihomo is not installed. Use Streisand / Hiddify / V2RayTun, or install Mihomo with:";
+      hint.style.display = "block";
+    } else {
+      hint.style.display = "none";
+      st.textContent = data.running
+        ? (currentLang === "fa" ? `وضعیت: روشن (PID ${data.pid})` : `Status: RUNNING (PID ${data.pid})`)
+        : (currentLang === "fa" ? "وضعیت: خاموش (Mihomo آماده اجراست)" : "Status: STOPPED (Mihomo ready)");
+    }
+  } catch {}
+}
+
+async function vpnAction(action) {
+  const msg = document.getElementById("vpnActionMsg");
+  msg.className = "status";
+  msg.textContent = "...";
+  try {
+    const res = await fetch(`/api/vpn/${action}`, { method: "POST" });
+    const data = await res.json();
+    msg.className = res.ok ? "status ok" : "status err";
+    msg.textContent = data.message || data.error || "Done";
+    await refreshVpnStatus();
+  } catch (e) {
+    msg.className = "status err";
+    msg.textContent = e.message;
+  }
+}
+
+async function vpnTest() {
+  const msg = document.getElementById("vpnActionMsg");
+  msg.className = "status";
+  msg.textContent = "...";
+  try {
+    const res = await fetch("/api/vpn/test");
+    const data = await res.json();
+    msg.className = res.ok ? "status ok" : "status err";
+    msg.textContent = data.output || data.error || "Failed";
+  } catch (e) {
+    msg.className = "status err";
+    msg.textContent = e.message;
+  }
+}
+
 applyLang();
 loadHistory();
+refreshVpnStatus();
 </script>
 </body>
 </html>
@@ -512,6 +595,33 @@ class WizardHandler(BaseHTTPRequestHandler):
             results = find_clean_ips(host, max_results=5)
             best = results[0]["ip"] if results else ""
             self._send_json(200, {"bestIp": best, "results": results})
+            return
+
+        if path == "/api/vpn/status":
+            mihomo_bin = shutil.which("mihomo") or ("/opt/homebrew/bin/mihomo" if os.path.exists("/opt/homebrew/bin/mihomo") else "")
+            pid_file = OUTPUT_DIR / "mihomo.pid"
+            running = False
+            pid = ""
+            if pid_file.exists():
+                pid = pid_file.read_text(encoding="utf-8").strip()
+                if pid.isdigit():
+                    try:
+                        os.kill(int(pid), 0)
+                        running = True
+                    except OSError:
+                        running = False
+            self._send_json(200, {"mihomoInstalled": bool(mihomo_bin), "running": running, "pid": pid})
+            return
+
+        if path == "/api/vpn/test":
+            try:
+                proxy_handler = urllib.request.ProxyHandler({"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"})
+                opener = urllib.request.build_opener(proxy_handler)
+                with opener.open("https://httpbin.org/ip", timeout=10) as resp:
+                    out = resp.read().decode("utf-8").strip()
+                self._send_json(200, {"output": out})
+            except Exception as e:
+                self._send_json(400, {"error": f"Proxy test failed (start proxy/TUN first): {e}"})
             return
 
         if path == "/api/history":
@@ -562,6 +672,45 @@ class WizardHandler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if self.path == "/api/vpn/start-proxy":
+            vpn_sh = OUTPUT_DIR.parent / "vpn.sh"
+            res = subprocess.run([str(vpn_sh), "start", "--proxy"], capture_output=True, text=True)
+            if res.returncode == 0:
+                self._send_json(200, {"message": res.stdout.strip() or "Started local proxy on 127.0.0.1:7890"})
+            else:
+                self._send_json(400, {"error": (res.stderr or res.stdout).strip()})
+            return
+
+        if self.path == "/api/vpn/start-tun":
+            vpn_sh = OUTPUT_DIR.parent / "vpn.sh"
+            mihomo_bin = shutil.which("mihomo") or "/opt/homebrew/bin/mihomo"
+            cfg = OUTPUT_DIR / "mihomo-config.yaml"
+            pid_file = OUTPUT_DIR / "mihomo.pid"
+            log_file = OUTPUT_DIR / "mihomo.log"
+            if not cfg.exists():
+                self._send_json(400, {"error": "Generate a config first."})
+                return
+            if platform.system() == "Darwin":
+                cmd = f"nohup '{mihomo_bin}' -d '{OUTPUT_DIR}' -f '{cfg}' >'{log_file}' 2>&1 & echo $! >'{pid_file}'"
+                osa = f'do shell script "{cmd}" with administrator privileges'
+                res = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True)
+                if res.returncode == 0:
+                    self._send_json(200, {"message": "Started Full TUN VPN!"})
+                else:
+                    self._send_json(400, {"error": (res.stderr or "Admin authorization cancelled").strip()})
+            else:
+                self._send_json(400, {"error": f"Run in terminal: sudo {vpn_sh} start"})
+            return
+
+        if self.path == "/api/vpn/stop":
+            vpn_sh = OUTPUT_DIR.parent / "vpn.sh"
+            res = subprocess.run([str(vpn_sh), "stop"], capture_output=True, text=True)
+            if res.returncode == 0:
+                self._send_json(200, {"message": res.stdout.strip() or "Stopped"})
+            else:
+                self._send_json(400, {"error": (res.stderr or res.stdout).strip()})
+            return
+
         if self.path == "/api/discover":
             try:
                 body = self._read_json()
