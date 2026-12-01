@@ -7,6 +7,7 @@ Runs a local web UI to deploy to Cloudflare, manage config history, and generate
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import threading
@@ -14,7 +15,9 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 from qr import to_svg
 from scanner import find_clean_ips
@@ -97,6 +100,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .btn-danger { background: rgba(239,68,68,0.12); color: #fca5a5; border: 1px solid rgba(239,68,68,0.3); padding: 6px 10px; font-size: 12px; }
   .btn:disabled { opacity: 0.6; cursor: not-allowed; }
   .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  .connection-grid > .card { min-width: 0; }
+  .connection-grid .btn { min-height: 44px; }
+  .connection-grid .hint { font-size: 13px; line-height: 1.65; }
+  .connection-grid select {
+    width: 100%; min-height: 44px; padding: 8px; border-radius: 8px;
+    background: #0d131d; color: var(--text); border: 1px solid var(--border);
+  }
+  .btn:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  summary { cursor: pointer; margin-block: 10px; }
   .status { margin-top: 12px; font-size: 13px; white-space: pre-wrap; }
   .status.ok { color: var(--ok); }
   .status.err { color: var(--err); }
@@ -119,7 +131,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     cursor: pointer; transition: 0.15s;
   }
   .history-item:hover, .history-item.active { border-color: var(--accent); background: #161f2e; }
-  .history-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .history-meta {
+    display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; padding: 0;
+    background: none; border: 0; font: inherit; cursor: pointer; overflow-wrap: anywhere;
+  }
   .history-host { font-weight: 600; font-size: 14px; color: var(--text); direction: ltr; text-align: left; }
   .history-sub { font-size: 12px; color: var(--muted); direction: ltr; text-align: left; }
 </style>
@@ -129,7 +144,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="header">
     <h1 class="title" data-i18n="title">Rick Rely Wizard</h1>
     <div class="header-right">
-      <span class="badge">Cloudflare VLESS-WS + Mihomo</span>
+      <span class="badge">Cloudflare VLESS-WS</span>
       <button id="langBtn" class="lang-btn" type="button" onclick="toggleLang()">فارسی</button>
     </div>
   </div>
@@ -141,34 +156,64 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   <div id="resultCard" class="card result">
     <h3 data-i18n="resultTitle">Ready to Connect</h3>
-    <div id="activeMeta" class="hint" style="margin-bottom: 14px; direction: ltr;"></div>
-    <div id="qrBox" class="qr-box"></div>
-    <label data-i18n="uriLabel">VLESS Pool (Import into V2Box / Streisand / Hiddify / V2RayTun)</label>
-    <div id="vlessUri" class="uri-box"></div>
-    <div class="actions">
-      <button class="btn btn-primary" style="width:auto;" type="button" onclick="copyUri()" data-i18n="copyBtn">Copy Primary VLESS</button>
-      <button class="btn btn-secondary" type="button" onclick="copyPool()" data-i18n="copyPoolBtn">Copy All Pool Configs</button>
-      <a id="dlTun" class="btn btn-secondary" href="/download/mihomo-config.yaml" download="mihomo-config.yaml" data-i18n="dlTun">Download Mihomo TUN Config</a>
-      <a id="dlProxy" class="btn btn-secondary" href="/download/mihomo-proxy-only.yaml" download="mihomo-proxy-only.yaml" data-i18n="dlProxy">Download Mihomo Proxy Config</a>
-    </div>
-    <div id="copyStatus" class="status"></div>
-    <div id="clientGuide" class="hint" style="margin-top:12px; line-height:1.7;" data-i18n="clientGuide"></div>
+    <div id="activeMeta" class="hint" dir="ltr"></div>
+    <details>
+      <summary data-i18n="exportsTitle">QR code and config downloads</summary>
+      <div id="qrBox" class="qr-box"></div>
+      <label data-i18n="uriLabel">VLESS links</label>
+      <div id="vlessUri" class="uri-box"></div>
+      <div class="actions">
+        <button class="btn btn-secondary" type="button" onclick="copyConfig(lastUri, 'copyStatus', 'copied')" data-i18n="copyBtn">Copy Primary VLESS</button>
+        <button class="btn btn-secondary" type="button" onclick="copyConfig(lastPool.join('\n'), 'copyStatus', 'copiedPool')" data-i18n="copyPoolBtn">Copy All Pool Configs</button>
+        <a id="dlTun" class="btn btn-secondary" href="/download/mihomo-config.yaml" download="mihomo-config.yaml" data-i18n="dlTun">Download Mihomo TUN Config</a>
+        <a id="dlProxy" class="btn btn-secondary" href="/download/mihomo-proxy-only.yaml" download="mihomo-proxy-only.yaml" data-i18n="dlProxy">Download Mihomo Proxy Config</a>
+      </div>
+      <div id="copyStatus" class="status" role="status"></div>
+    </details>
+  </div>
+
+  <div class="grid connection-grid">
+    <section class="card" aria-labelledby="mihomoTitle">
+      <h3 id="mihomoTitle" data-i18n="vpnTitle">Mihomo on macOS</h3>
+      <p class="hint" data-i18n="mihomoGuide">Use full TUN for Antigravity. Use the local proxy for apps configured to connect to port 7890.</p>
+      <div id="vpnStatusText" class="hint" role="status">…</div>
+      <div id="mihomoInstallWrap" hidden>
+        <div class="actions">
+          <button id="btnInstallMihomo" class="btn btn-secondary" type="button" onclick="vpnAction('install-mihomo')" data-i18n="btnInstallMihomo">Install Mihomo with Homebrew</button>
+          <a class="btn btn-secondary" href="https://brew.sh/" target="_blank" rel="noopener noreferrer" data-i18n="getHomebrew">Get Homebrew</a>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btnStartTun" class="btn btn-primary" style="width:auto;" type="button" onclick="vpnAction('start-tun')" data-i18n="btnStartTun" disabled>Start Full TUN VPN</button>
+        <button id="btnStartProxy" class="btn btn-secondary" type="button" onclick="vpnAction('start-proxy')" data-i18n="btnStartProxy" disabled>Start Local Proxy (7890)</button>
+        <button id="btnStopVpn" class="btn btn-danger" type="button" onclick="vpnAction('stop')" data-i18n="btnStopVpn" disabled>Stop</button>
+        <button id="btnTestVpn" class="btn btn-secondary" type="button" onclick="vpnTest()" data-i18n="btnTestVpn" disabled>Test Exit IP</button>
+        <button id="btnTestAg" class="btn btn-secondary" type="button" onclick="vpnTestAntigravity()" data-i18n="btnTestAg" disabled>Test Google Connectivity</button>
+      </div>
+      <div id="vpnActionMsg" class="status" role="status"></div>
+    </section>
+    <section class="card" aria-labelledby="happTitle">
+      <h3 id="happTitle">Happ</h3>
+      <p class="hint" data-i18n="happGuide">Copy a profile. In Happ, open + and import from the clipboard, then connect with the main VPN button.</p>
+      <p class="hint" data-i18n="happTun">You can leave Xray TUN off. For Antigravity, route Google through Proxy if you use custom routing rules.</p>
+      <label for="happProfile" data-i18n="happProfileLabel">Server profile</label>
+      <select id="happProfile" dir="ltr" disabled></select>
+      <div class="actions">
+        <button id="btnCopyHapp" class="btn btn-primary" style="width:auto;" type="button" onclick="copyConfig(document.getElementById('happProfile').value, 'happCopyStatus', 'happCopied')" data-i18n="copyHapp" disabled>Copy Profile for Happ</button>
+        <a class="btn btn-secondary" href="https://happ.info/" target="_blank" rel="noopener noreferrer" data-i18n="getHapp">Download Happ</a>
+        <button id="btnTestHapp" class="btn btn-secondary" type="button" onclick="vpnTestAntigravity(true)" data-i18n="testSystem">Test Current Connection</button>
+      </div>
+      <div id="happCopyStatus" class="status" role="status"></div>
+      <p class="hint" data-i18n="happTestGuide">Connect Happ before running this test of the current system route.</p>
+      <div id="happTestStatus" class="status" role="status"></div>
+    </section>
   </div>
 
   <div class="card">
-    <h3 data-i18n="vpnTitle">System VPN Control (No Extra App Needed with Mihomo)</h3>
-    <div id="vpnStatusText" class="hint" style="margin-bottom:12px;">...</div>
-    <div class="actions">
-      <button id="btnStartTun" class="btn btn-primary" style="width:auto;" type="button" onclick="vpnAction('start-tun')" data-i18n="btnStartTun">Start Full TUN VPN (macOS)</button>
-      <button id="btnStartProxy" class="btn btn-secondary" type="button" onclick="vpnAction('start-proxy')" data-i18n="btnStartProxy">Start Local Proxy (7890)</button>
-      <button id="btnStopVpn" class="btn btn-danger" type="button" onclick="vpnAction('stop')" data-i18n="btnStopVpn">Stop</button>
-      <button id="btnTestVpn" class="btn btn-secondary" type="button" onclick="vpnTest()" data-i18n="btnTestVpn">Test Exit IP</button>
-      <button id="btnTestAg" class="btn btn-secondary" type="button" onclick="vpnTestAntigravity()" data-i18n="btnTestAg">Test Antigravity &amp; Google</button>
-    </div>
-    <div id="vpnActionMsg" class="status"></div>
-    <div id="mihomoInstallWrap" style="display:none; margin-top:12px;">
-      <button id="btnInstallMihomo" class="btn btn-secondary" type="button" onclick="vpnAction('install-mihomo')" data-i18n="btnInstallMihomo">Install Mihomo Automatically (Homebrew)</button>
-      <div class="uri-box" style="margin-top:8px;">brew install mihomo</div>
+    <h3 data-i18n="agTitle">Using Antigravity</h3>
+    <div class="hint" style="line-height:1.7;">
+      <p data-i18n="oneVpn">Use one VPN at a time.</p>
+      <p data-i18n="agGuide">Connect the VPN before opening Antigravity. If it was open when you switched networks and a request fails, quit and reopen it to establish fresh connections.</p>
     </div>
   </div>
 
@@ -221,8 +266,9 @@ const I18N = {
   en: {
     title: "Rick Rely Wizard",
     historyTitle: "Saved Configs",
-    resultTitle: "Ready to Connect",
-    uriLabel: "VLESS Pool (Import into V2Box / Streisand / Hiddify / V2RayTun)",
+    resultTitle: "Selected configuration",
+    exportsTitle: "QR code and config downloads",
+    uriLabel: "VLESS links",
     copyBtn: "Copy Primary VLESS",
     copyPoolBtn: "Copy All Pool Configs",
     copiedPool: "All pool configs copied to clipboard!",
@@ -247,14 +293,32 @@ const I18N = {
     deployBtn: "Deploy Worker & Generate Config",
     deleteBtn: "Delete",
     copied: "VLESS URI copied to clipboard!",
-    clientGuide: "No Mihomo? Just scan the QR code or copy the VLESS URI into Streisand, Hiddify, V2RayTun, or V2Box, enable TUN/VPN mode inside the app, and connect.",
-    vpnTitle: "macOS System VPN Control (Mihomo)",
+    vpnTitle: "Mihomo on macOS",
+    mihomoGuide: "Use full TUN for Antigravity. Use the local proxy for apps configured to connect to port 7890.",
+    getHomebrew: "Get Homebrew",
+    vpnMissing: "Mihomo can be installed from this panel with Homebrew.",
+    vpnReady: "Mihomo is installed.",
+    vpnRunning: "Mihomo is running. Stop it before changing profiles or modes.",
+    vpnNeedsConfig: "Deploy a Worker or select a saved configuration to connect.",
+    vpnStatusError: "Could not read Mihomo status.",
+    happGuide: "Copy a profile. In Happ, open + and import from the clipboard, then connect with the main VPN button.",
+    happTun: "You can leave Xray TUN off. For Antigravity, route Google through Proxy if you use custom routing rules.",
+    happProfileLabel: "Server profile",
+    copyHapp: "Copy Profile for Happ",
+    happCopied: "Profile copied. In Happ, choose + and import from the clipboard.",
+    copyFailed: "Could not copy the profile.",
+    getHapp: "Download Happ",
+    testSystem: "Test Current Connection",
+    happTestGuide: "Connect Happ before running this test of the current system route.",
+    agTitle: "Using Antigravity",
+    oneVpn: "Use one VPN at a time.",
+    agGuide: "Connect the VPN before opening Antigravity. If it was open when you switched networks and a request fails, quit and reopen it to establish fresh connections.",
     btnStartTun: "Start Full TUN VPN",
     btnStartProxy: "Start Local Proxy (7890)",
     btnStopVpn: "Stop",
     btnTestVpn: "Test Exit IP",
-    btnTestAg: "Test Antigravity & Google",
-    btnInstallMihomo: "Install Mihomo Automatically (Homebrew)",
+    btnTestAg: "Test Google Connectivity",
+    btnInstallMihomo: "Install Mihomo with Homebrew",
     deploying: "Deploying Worker to Cloudflare...",
     needKey: "Please enter your Cloudflare API Key or Token.",
     checking: "Checking Cloudflare...",
@@ -263,8 +327,9 @@ const I18N = {
   fa: {
     title: "ویزارد Rick Rely",
     historyTitle: "کانفیگ‌های ذخیره‌شده (سابقه)",
-    resultTitle: "آماده اتصال",
-    uriLabel: "لیست کانفیگ VLESS (قابل ایمپورت در V2Box / Streisand / Hiddify / V2RayTun)",
+    resultTitle: "کانفیگ انتخاب‌شده",
+    exportsTitle: "کد QR و دانلود کانفیگ‌ها",
+    uriLabel: "لینک‌های VLESS",
     copyBtn: "کپی لینک اصلی VLESS",
     copyPoolBtn: "کپی همه کانفیگ‌های Pool",
     copiedPool: "همه کانفیگ‌های Pool در کلیپ‌بورد کپی شدند!",
@@ -289,14 +354,32 @@ const I18N = {
     deployBtn: "دیپلوی ورکر و ساخت کانفیگ",
     deleteBtn: "حذف",
     copied: "لینک VLESS در کلیپ‌بورد کپی شد!",
-    clientGuide: "اگر Mihomo ندارید: کافیست QR Code را اسکن یا لینک VLESS را در Streisand، Hiddify، V2RayTun یا V2Box وارد کنید، حالت TUN/VPN را در برنامه روشن کنید و وصل شوید.",
-    vpnTitle: "کنترل مستقیم VPN کل سیستم (با Mihomo)",
-    btnStartTun: "روشن کردن Full TUN VPN",
-    btnStartProxy: "روشن کردن پروکسی محلی (7890)",
+    vpnTitle: "اتصال با Mihomo روی مک",
+    mihomoGuide: "برای آنتی‌گراویتی از تونل کل سیستم استفاده کنید. پروکسی محلی برای برنامه‌هایی است که روی پورت ۷۸۹۰ تنظیم شده‌اند.",
+    getHomebrew: "دریافت Homebrew",
+    vpnMissing: "می‌توانید Mihomo را از همین پنل با Homebrew نصب کنید.",
+    vpnReady: "Mihomo نصب است.",
+    vpnRunning: "Mihomo روشن است. برای تغییر کانفیگ یا حالت، اول اتصال را قطع کنید.",
+    vpnNeedsConfig: "برای اتصال، یک ورکر بسازید یا یک کانفیگ ذخیره‌شده را انتخاب کنید.",
+    vpnStatusError: "خواندن وضعیت Mihomo ممکن نشد.",
+    happGuide: "یک پروفایل کپی کنید. در Happ دکمهٔ + را بزنید، از کلیپ‌بورد وارد کنید و با دکمهٔ اصلی وصل شوید.",
+    happTun: "می‌توانید Xray TUN را خاموش بگذارید. اگر قوانین مسیریابی شخصی دارید، ترافیک گوگل را روی Proxy بگذارید.",
+    happProfileLabel: "پروفایل سرور",
+    copyHapp: "کپی پروفایل برای Happ",
+    happCopied: "پروفایل کپی شد. در Happ دکمهٔ + را بزنید و از کلیپ‌بورد وارد کنید.",
+    copyFailed: "کپی پروفایل ممکن نشد.",
+    getHapp: "دانلود Happ",
+    testSystem: "تست اتصال فعلی",
+    happTestGuide: "اول Happ را وصل کنید. این تست از مسیر فعلی سیستم استفاده می‌کند.",
+    agTitle: "اتصال آنتی‌گراویتی",
+    oneVpn: "هم‌زمان فقط یک وی‌پی‌ان را وصل کنید.",
+    agGuide: "اول وی‌پی‌ان را وصل کنید، بعد آنتی‌گراویتی را باز کنید. اگر موقع تغییر شبکه باز بوده و خطا می‌گیرید، برنامه را کامل ببندید و دوباره باز کنید تا اتصال تازه بسازد.",
+    btnStartTun: "وصل‌کردن تونل کل سیستم",
+    btnStartProxy: "وصل‌کردن پروکسی محلی (۷۸۹۰)",
     btnStopVpn: "توقف",
     btnTestVpn: "تست IP خروجی",
-    btnTestAg: "تست اتصال آنتی‌گراویتی و گوگل",
-    btnInstallMihomo: "نصب خودکار Mihomo (از طریق Homebrew)",
+    btnTestAg: "تست دسترسی به گوگل",
+    btnInstallMihomo: "نصب Mihomo با Homebrew",
     deploying: "در حال دیپلوی ورکر روی کلودفلر...",
     needKey: "لطفاً API Key یا Token کلودفلر را وارد کنید.",
     checking: "در حال بررسی اکانت کلودفلر...",
@@ -309,6 +392,8 @@ let historyItems = [];
 let activeUuid = "";
 let lastUri = "";
 let lastPool = [];
+let vpnStatus = null;
+let vpnBusy = false;
 
 function applyLang() {
   const dict = I18N[currentLang];
@@ -324,6 +409,7 @@ function applyLang() {
     if (dict[k]) el.placeholder = dict[k];
   });
   renderHistory();
+  renderVpnStatus();
 }
 
 function toggleLang() {
@@ -345,7 +431,23 @@ function selectConfig(item) {
   document.getElementById("dlTun").href = `/download/mihomo-config.yaml?uuid=${encodeURIComponent(item.uuid)}`;
   document.getElementById("dlProxy").href = `/download/mihomo-proxy-only.yaml?uuid=${encodeURIComponent(item.uuid)}`;
   document.getElementById("resultCard").classList.add("show");
+  renderHappProfiles();
   renderHistory();
+  renderVpnStatus();
+}
+
+function renderHappProfiles() {
+  const select = document.getElementById("happProfile");
+  select.replaceChildren();
+  lastPool.forEach((uri, index) => {
+    const option = document.createElement("option");
+    option.textContent = "Rick-Rely-" + (index + 1);
+    option.value = uri;
+    select.appendChild(option);
+  });
+  select.disabled = !lastPool.length;
+  document.getElementById("btnCopyHapp").disabled = select.disabled;
+  document.getElementById("happCopyStatus").textContent = "";
 }
 
 function renderHistory() {
@@ -361,10 +463,11 @@ function renderHistory() {
   historyItems.forEach(item => {
     const row = document.createElement("div");
     row.className = "history-item" + (item.uuid === activeUuid ? " active" : "");
-    row.onclick = () => selectConfig(item);
-
-    const meta = document.createElement("div");
+    const meta = document.createElement("button");
+    meta.type = "button";
     meta.className = "history-meta";
+    meta.onclick = () => selectConfig(item);
+    meta.setAttribute("aria-pressed", String(item.uuid === activeUuid));
     const host = document.createElement("div");
     host.className = "history-host";
     host.textContent = `https://${item.sni_host}`;
@@ -398,8 +501,13 @@ async function loadHistory() {
       const match = historyItems.find(x => x.uuid === activeUuid) || historyItems[0];
       selectConfig(match);
     } else {
+      activeUuid = "";
+      lastUri = "";
+      lastPool = [];
       document.getElementById("resultCard").classList.remove("show");
+      renderHappProfiles();
       renderHistory();
+      renderVpnStatus();
     }
   } catch {}
 }
@@ -504,48 +612,60 @@ async function deployWorker() {
   }
 }
 
-function copyUri() {
-  if (!lastUri) return;
-  navigator.clipboard.writeText(lastUri);
-  const st = document.getElementById("copyStatus");
-  st.className = "status ok";
-  st.textContent = I18N[currentLang].copied;
+async function copyConfig(text, statusId, message) {
+  if (!text) return;
+  const st = document.getElementById(statusId);
+  try {
+    await navigator.clipboard.writeText(text);
+    st.className = "status ok";
+    st.textContent = I18N[currentLang][message];
+  } catch {
+    st.className = "status err";
+    st.textContent = I18N[currentLang].copyFailed;
+  }
 }
 
-function copyPool() {
-  if (!lastPool.length) return;
-  navigator.clipboard.writeText(lastPool.join("\n"));
-  const st = document.getElementById("copyStatus");
-  st.className = "status ok";
-  st.textContent = I18N[currentLang].copiedPool;
+function renderVpnStatus() {
+  const dict = I18N[currentLang];
+  const installed = vpnStatus?.mihomoInstalled;
+  const running = vpnStatus?.running;
+  const status = document.getElementById("vpnStatusText");
+  if (!vpnStatus) status.textContent = "…";
+  else if (vpnStatus.error) status.textContent = dict.vpnStatusError;
+  else if (running) status.textContent = dict.vpnRunning;
+  else status.textContent = installed ? dict.vpnReady : dict.vpnMissing;
+  if (vpnStatus && !vpnStatus.error && !activeUuid && !running) {
+    status.textContent += " " + dict.vpnNeedsConfig;
+  }
+  document.getElementById("mihomoInstallWrap").hidden = !vpnStatus || !!vpnStatus.error || installed;
+  document.getElementById("btnInstallMihomo").disabled = vpnBusy;
+  document.getElementById("btnStartTun").disabled = vpnBusy || !installed || running || !activeUuid;
+  document.getElementById("btnStartProxy").disabled = vpnBusy || !installed || running || !activeUuid;
+  for (const id of ["btnStopVpn", "btnTestVpn", "btnTestAg"]) {
+    document.getElementById(id).disabled = vpnBusy || !running;
+  }
 }
 
 async function refreshVpnStatus() {
   try {
     const res = await fetch("/api/vpn/status");
-    const data = await res.json();
-    const st = document.getElementById("vpnStatusText");
-    const hint = document.getElementById("mihomoInstallWrap");
-    if (!data.mihomoInstalled) {
-      st.textContent = currentLang === "fa"
-        ? "Mihomo نصب نیست. می‌توانید از Streisand / Hiddify / V2RayTun استفاده کنید یا با دستور زیر نصبش کنید:"
-        : "Mihomo is not installed. Use Streisand / Hiddify / V2RayTun, or install Mihomo with:";
-      hint.style.display = "block";
-    } else {
-      hint.style.display = "none";
-      st.textContent = data.running
-        ? (currentLang === "fa" ? `وضعیت: روشن (PID ${data.pid})` : `Status: RUNNING (PID ${data.pid})`)
-        : (currentLang === "fa" ? "وضعیت: خاموش (Mihomo آماده اجراست)" : "Status: STOPPED (Mihomo ready)");
-    }
-  } catch {}
+    if (!res.ok) throw new Error();
+    vpnStatus = await res.json();
+  } catch {
+    vpnStatus = {error: true};
+  }
+  renderVpnStatus();
 }
 
 async function vpnAction(action) {
   const msg = document.getElementById("vpnActionMsg");
   msg.className = "status";
   msg.textContent = "...";
+  vpnBusy = true;
+  renderVpnStatus();
   try {
-    const res = await fetch(`/api/vpn/${action}`, { method: "POST" });
+    const uuid = action.startsWith("start-") ? "?uuid=" + encodeURIComponent(activeUuid) : "";
+    const res = await fetch(`/api/vpn/${action}${uuid}`, { method: "POST" });
     const data = await res.json();
     msg.className = res.ok ? "status ok" : "status err";
     msg.textContent = data.message || data.error || "Done";
@@ -553,6 +673,9 @@ async function vpnAction(action) {
   } catch (e) {
     msg.className = "status err";
     msg.textContent = e.message;
+  } finally {
+    vpnBusy = false;
+    renderVpnStatus();
   }
 }
 
@@ -571,18 +694,22 @@ async function vpnTest() {
   }
 }
 
-async function vpnTestAntigravity() {
-  const msg = document.getElementById("vpnActionMsg");
+async function vpnTestAntigravity(system = false) {
+  const msg = document.getElementById(system ? "happTestStatus" : "vpnActionMsg");
+  const button = document.getElementById(system ? "btnTestHapp" : "btnTestAg");
+  button.disabled = true;
   msg.className = "status";
   msg.textContent = currentLang === "fa" ? "در حال تست سرویس‌های آنتی‌گراویتی و گوگل..." : "Testing Antigravity & Google endpoints...";
   try {
-    const res = await fetch("/api/vpn/test-antigravity");
+    const res = await fetch("/api/vpn/test-antigravity" + (system ? "?via=system" : ""));
     const data = await res.json();
     msg.className = data.allOk ? "status ok" : "status err";
     msg.textContent = (data.results || []).join("\n") || data.error || "Failed";
   } catch (e) {
     msg.className = "status err";
     msg.textContent = e.message;
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -612,6 +739,28 @@ class WizardHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b"{}"
         return json.loads(raw.decode("utf-8"))
 
+    def _mihomo_pid(self) -> int | None:
+        pid_file = OUTPUT_DIR / "mihomo.pid"
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+        if pid <= 1:
+            return None
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True)
+        if result.returncode == 0 and Path(result.stdout.strip()).name == "mihomo":
+            return pid
+        return None
+
+    def _mihomo_profile(self, config_uuid: str, enable_tun: bool) -> str | None:
+        item = next((record for record in load_history() if record.get("uuid") == config_uuid), None)
+        if item is None:
+            return None
+        return build_mihomo_yaml(
+            item["uuid"], item["connect_host"], item["sni_host"],
+            enable_tun=enable_tun, pool_hosts=item.get("pool_hosts"),
+        )
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -635,20 +784,8 @@ class WizardHandler(BaseHTTPRequestHandler):
 
         if path == "/api/vpn/status":
             mihomo_bin = shutil.which("mihomo") or ("/opt/homebrew/bin/mihomo" if os.path.exists("/opt/homebrew/bin/mihomo") else "")
-            pid_file = OUTPUT_DIR / "mihomo.pid"
-            running = False
-            pid = ""
-            if pid_file.exists():
-                pid = pid_file.read_text(encoding="utf-8").strip()
-                if pid.isdigit():
-                    try:
-                        os.kill(int(pid), 0)
-                        running = True
-                    except PermissionError:
-                        running = True
-                    except OSError:
-                        running = False
-            self._send_json(200, {"mihomoInstalled": bool(mihomo_bin), "running": running, "pid": pid})
+            pid = self._mihomo_pid()
+            self._send_json(200, {"mihomoInstalled": bool(mihomo_bin), "running": pid is not None, "pid": str(pid or "")})
             return
 
         if path == "/api/vpn/test":
@@ -665,7 +802,9 @@ class WizardHandler(BaseHTTPRequestHandler):
         if path == "/api/vpn/test-antigravity":
             import time as _time
             import urllib.error as _uerr
-            proxy_handler = urllib.request.ProxyHandler({"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"})
+            system_route = qs.get("via") == ["system"]
+            proxies = {} if system_route else {"https": "http://127.0.0.1:7890"}
+            proxy_handler = urllib.request.ProxyHandler(proxies)
             opener = urllib.request.build_opener(proxy_handler)
             targets = [
                 ("Google", "https://www.google.com/generate_204"),
@@ -681,18 +820,30 @@ class WizardHandler(BaseHTTPRequestHandler):
                     req = urllib.request.Request(url, method="GET")
                     with opener.open(req, timeout=10) as resp:
                         ms = round((_time.perf_counter() - t0) * 1000)
-                        lines.append(f"[OK] {label}: HTTP {resp.status} ({ms} ms)")
+                        lines.append(f"[REACHABLE] {label}: HTTP {resp.status} ({ms} ms)")
                 except _uerr.HTTPError as he:
                     ms = round((_time.perf_counter() - t0) * 1000)
-                    # 404/401 on root API endpoints means reachable and NOT geo-blocked (403 = blocked)
-                    if he.code in (400, 401, 404):
-                        lines.append(f"[OK] {label}: Reachable (HTTP {he.code}, {ms} ms)")
+                    body = b""
+                    with he:
+                        if he.code in (400, 403):
+                            try:
+                                body = he.read(8192).lower()
+                            except (OSError, HTTPException):
+                                pass
+                    if b"user location is not supported" in body:
+                        all_ok = False
+                        lines.append(f"[REGION BLOCKED] {label}: User location is not supported (HTTP {he.code}, {ms} ms)")
+                    elif he.code in (401, 404):
+                        lines.append(f"[REACHABLE] {label}: HTTP {he.code} ({ms} ms)")
                     else:
                         all_ok = False
-                        lines.append(f"[BLOCKED/ERR] {label}: HTTP {he.code} ({ms} ms)")
+                        lines.append(f"[HTTP ERROR] {label}: HTTP {he.code} ({ms} ms)")
                 except Exception as ex:
                     all_ok = False
                     lines.append(f"[FAIL] {label}: {ex}")
+            if system_route:
+                lines.append("Checked the current system route. Confirm Happ is connected before using this result.")
+            lines.append("Connectivity test only. Send a message in Antigravity to check account and model access.")
             self._send_json(200 if all_ok else 400, {"allOk": all_ok, "results": lines})
             return
 
@@ -711,15 +862,11 @@ class WizardHandler(BaseHTTPRequestHandler):
             enable_tun = fname == "mihomo-config.yaml"
             data = None
             if target_uuid:
-                match = next((x for x in load_history() if x.get("uuid") == target_uuid), None)
-                if match:
-                    data = build_mihomo_yaml(
-                        match["uuid"],
-                        match["connect_host"],
-                        match["sni_host"],
-                        enable_tun=enable_tun,
-                        pool_hosts=match.get("pool_hosts"),
-                    ).encode("utf-8")
+                profile = self._mihomo_profile(target_uuid, enable_tun)
+                if profile is None:
+                    self.send_error(404, "Saved configuration not found")
+                    return
+                data = profile.encode("utf-8")
             if data is None:
                 fpath = OUTPUT_DIR / fname
                 if not fpath.exists():
@@ -748,19 +895,12 @@ class WizardHandler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
-        if self.path == "/api/vpn/start-proxy":
-            vpn_sh = OUTPUT_DIR.parent / "vpn.sh"
-            res = subprocess.run([str(vpn_sh), "start", "--proxy"], capture_output=True, text=True)
-            if res.returncode == 0:
-                self._send_json(200, {"message": res.stdout.strip() or "Started local proxy on 127.0.0.1:7890"})
-            else:
-                self._send_json(400, {"error": (res.stderr or res.stdout).strip()})
-            return
+        parsed = urllib.parse.urlparse(self.path)
 
         if self.path == "/api/vpn/install-mihomo":
             brew_bin = shutil.which("brew") or ("/opt/homebrew/bin/brew" if os.path.exists("/opt/homebrew/bin/brew") else "")
             if not brew_bin:
-                self._send_json(400, {"error": "Homebrew is not installed. Install Mihomo manually or use V2Box / Streisand / Hiddify."})
+                self._send_json(400, {"error": "Install Homebrew first, then use the Mihomo install button again."})
                 return
             res = subprocess.run([brew_bin, "install", "mihomo"], capture_output=True, text=True)
             if res.returncode == 0:
@@ -769,35 +909,48 @@ class WizardHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": (res.stderr or res.stdout).strip()})
             return
 
-        if self.path == "/api/vpn/start-tun":
+        if parsed.path in ("/api/vpn/start-tun", "/api/vpn/start-proxy"):
+            if self._mihomo_pid():
+                self._send_json(409, {"error": "Stop the running Mihomo tunnel or proxy before starting another."})
+                return
+            enable_tun = parsed.path.endswith("start-tun")
             vpn_sh = OUTPUT_DIR.parent / "vpn.sh"
             mihomo_bin = shutil.which("mihomo") or "/opt/homebrew/bin/mihomo"
-            cfg = OUTPUT_DIR / "mihomo-config.yaml"
+            cfg = OUTPUT_DIR / ("mihomo-config.yaml" if enable_tun else "mihomo-proxy-only.yaml")
+            config_uuid = urllib.parse.parse_qs(parsed.query).get("uuid", [""])[0]
+            if config_uuid:
+                profile = self._mihomo_profile(config_uuid, enable_tun)
+                if profile is None:
+                    self._send_json(404, {"error": "Saved configuration not found."})
+                    return
+                cfg = OUTPUT_DIR / "mihomo-selected.yaml"
+                cfg.write_text(profile, encoding="utf-8")
             pid_file = OUTPUT_DIR / "mihomo.pid"
             log_file = OUTPUT_DIR / "mihomo.log"
             if not cfg.exists():
                 self._send_json(400, {"error": "Generate a config first."})
                 return
+            pid_file.unlink(missing_ok=True)
+            if not enable_tun:
+                res = subprocess.run([str(vpn_sh), "start", "--proxy", str(cfg)], capture_output=True, text=True)
+                if res.returncode == 0:
+                    self._send_json(200, {"message": res.stdout.strip() or "Started local proxy on 127.0.0.1:7890"})
+                else:
+                    self._send_json(400, {"error": (res.stderr or res.stdout).strip()})
+                return
             if platform.system() == "Darwin":
                 import time
-                cmd = f"'{mihomo_bin}' -d '{OUTPUT_DIR}' -f '{cfg}' </dev/null >'{log_file}' 2>&1 & echo $! >'{pid_file}'; chown {os.getuid()}:{os.getgid()} '{pid_file}' '{log_file}'"
-                osa = f'do shell script "{cmd}" with administrator privileges'
+                launch = shlex.join([mihomo_bin, "-d", str(OUTPUT_DIR), "-f", str(cfg)])
+                cmd = f"{launch} </dev/null >{shlex.quote(str(log_file))} 2>&1 & echo $! >{shlex.quote(str(pid_file))}; "
+                cmd += shlex.join(["chown", f"{os.getuid()}:{os.getgid()}", str(pid_file), str(log_file)])
+                osa = f'do shell script {json.dumps(cmd, ensure_ascii=False)} with administrator privileges'
                 res = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True)
                 if res.returncode != 0:
                     self._send_json(400, {"error": (res.stderr or "Admin authorization cancelled").strip()})
                     return
                 time.sleep(1.5)
-                pid = pid_file.read_text(encoding="utf-8").strip() if pid_file.exists() else ""
-                alive = False
-                if pid.isdigit():
-                    try:
-                        os.kill(int(pid), 0)
-                        alive = True
-                    except PermissionError:
-                        alive = True
-                    except OSError:
-                        alive = False
-                if alive:
+                pid = self._mihomo_pid()
+                if pid is not None:
                     self._send_json(200, {"message": f"Started Full TUN VPN! (PID {pid})"})
                 else:
                     err_tail = log_file.read_text(encoding="utf-8")[-400:] if log_file.exists() else "Unknown error"
@@ -811,10 +964,10 @@ class WizardHandler(BaseHTTPRequestHandler):
             if not pid_file.exists():
                 self._send_json(200, {"message": "Already stopped."})
                 return
-            pid = pid_file.read_text(encoding="utf-8").strip()
-            if pid.isdigit():
+            pid = self._mihomo_pid()
+            if pid is not None:
                 try:
-                    os.kill(int(pid), 15)
+                    os.kill(pid, 15)
                     pid_file.unlink(missing_ok=True)
                     self._send_json(200, {"message": f"Stopped (PID {pid})."})
                     return
