@@ -165,7 +165,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <button id="btnTestVpn" class="btn btn-secondary" type="button" onclick="vpnTest()" data-i18n="btnTestVpn">Test Exit IP</button>
     </div>
     <div id="vpnActionMsg" class="status"></div>
-    <div id="mihomoInstallHint" class="uri-box" style="display:none; margin-top:12px;">brew install mihomo</div>
+    <div id="mihomoInstallWrap" style="display:none; margin-top:12px;">
+      <button id="btnInstallMihomo" class="btn btn-secondary" type="button" onclick="vpnAction('install-mihomo')" data-i18n="btnInstallMihomo">Install Mihomo Automatically (Homebrew)</button>
+      <div class="uri-box" style="margin-top:8px;">brew install mihomo</div>
+    </div>
   </div>
 
   <div class="card">
@@ -249,6 +252,7 @@ const I18N = {
     btnStartProxy: "Start Local Proxy (7890)",
     btnStopVpn: "Stop",
     btnTestVpn: "Test Exit IP",
+    btnInstallMihomo: "Install Mihomo Automatically (Homebrew)",
     deploying: "Deploying Worker to Cloudflare...",
     needKey: "Please enter your Cloudflare API Key or Token.",
     checking: "Checking Cloudflare...",
@@ -289,6 +293,7 @@ const I18N = {
     btnStartProxy: "روشن کردن پروکسی محلی (7890)",
     btnStopVpn: "توقف",
     btnTestVpn: "تست IP خروجی",
+    btnInstallMihomo: "نصب خودکار Mihomo (از طریق Homebrew)",
     deploying: "در حال دیپلوی ورکر روی کلودفلر...",
     needKey: "لطفاً API Key یا Token کلودفلر را وارد کنید.",
     checking: "در حال بررسی اکانت کلودفلر...",
@@ -517,7 +522,7 @@ async function refreshVpnStatus() {
     const res = await fetch("/api/vpn/status");
     const data = await res.json();
     const st = document.getElementById("vpnStatusText");
-    const hint = document.getElementById("mihomoInstallHint");
+    const hint = document.getElementById("mihomoInstallWrap");
     if (!data.mihomoInstalled) {
       st.textContent = currentLang === "fa"
         ? "Mihomo نصب نیست. می‌توانید از Streisand / Hiddify / V2RayTun استفاده کنید یا با دستور زیر نصبش کنید:"
@@ -621,6 +626,8 @@ class WizardHandler(BaseHTTPRequestHandler):
                     try:
                         os.kill(int(pid), 0)
                         running = True
+                    except PermissionError:
+                        running = True
                     except OSError:
                         running = False
             self._send_json(200, {"mihomoInstalled": bool(mihomo_bin), "running": running, "pid": pid})
@@ -698,6 +705,18 @@ class WizardHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": (res.stderr or res.stdout).strip()})
             return
 
+        if self.path == "/api/vpn/install-mihomo":
+            brew_bin = shutil.which("brew") or ("/opt/homebrew/bin/brew" if os.path.exists("/opt/homebrew/bin/brew") else "")
+            if not brew_bin:
+                self._send_json(400, {"error": "Homebrew is not installed. Install Mihomo manually or use V2Box / Streisand / Hiddify."})
+                return
+            res = subprocess.run([brew_bin, "install", "mihomo"], capture_output=True, text=True)
+            if res.returncode == 0:
+                self._send_json(200, {"message": "Mihomo installed successfully!"})
+            else:
+                self._send_json(400, {"error": (res.stderr or res.stdout).strip()})
+            return
+
         if self.path == "/api/vpn/start-tun":
             vpn_sh = OUTPUT_DIR.parent / "vpn.sh"
             mihomo_bin = shutil.which("mihomo") or "/opt/homebrew/bin/mihomo"
@@ -708,24 +727,59 @@ class WizardHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "Generate a config first."})
                 return
             if platform.system() == "Darwin":
-                cmd = f"nohup '{mihomo_bin}' -d '{OUTPUT_DIR}' -f '{cfg}' >'{log_file}' 2>&1 & echo $! >'{pid_file}'"
+                import time
+                cmd = f"'{mihomo_bin}' -d '{OUTPUT_DIR}' -f '{cfg}' </dev/null >'{log_file}' 2>&1 & echo $! >'{pid_file}'"
                 osa = f'do shell script "{cmd}" with administrator privileges'
                 res = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True)
-                if res.returncode == 0:
-                    self._send_json(200, {"message": "Started Full TUN VPN!"})
-                else:
+                if res.returncode != 0:
                     self._send_json(400, {"error": (res.stderr or "Admin authorization cancelled").strip()})
+                    return
+                time.sleep(1.5)
+                pid = pid_file.read_text(encoding="utf-8").strip() if pid_file.exists() else ""
+                alive = False
+                if pid.isdigit():
+                    try:
+                        os.kill(int(pid), 0)
+                        alive = True
+                    except PermissionError:
+                        alive = True
+                    except OSError:
+                        alive = False
+                if alive:
+                    self._send_json(200, {"message": f"Started Full TUN VPN! (PID {pid})"})
+                else:
+                    err_tail = log_file.read_text(encoding="utf-8")[-400:] if log_file.exists() else "Unknown error"
+                    self._send_json(400, {"error": f"Mihomo failed to start: {err_tail}"})
             else:
                 self._send_json(400, {"error": f"Run in terminal: sudo {vpn_sh} start"})
             return
 
         if self.path == "/api/vpn/stop":
-            vpn_sh = OUTPUT_DIR.parent / "vpn.sh"
-            res = subprocess.run([str(vpn_sh), "stop"], capture_output=True, text=True)
-            if res.returncode == 0:
-                self._send_json(200, {"message": res.stdout.strip() or "Stopped"})
-            else:
-                self._send_json(400, {"error": (res.stderr or res.stdout).strip()})
+            pid_file = OUTPUT_DIR / "mihomo.pid"
+            if not pid_file.exists():
+                self._send_json(200, {"message": "Already stopped."})
+                return
+            pid = pid_file.read_text(encoding="utf-8").strip()
+            if pid.isdigit():
+                try:
+                    os.kill(int(pid), 15)
+                    pid_file.unlink(missing_ok=True)
+                    self._send_json(200, {"message": f"Stopped (PID {pid})."})
+                    return
+                except PermissionError:
+                    if platform.system() == "Darwin":
+                        osa = f'do shell script "kill {pid}" with administrator privileges'
+                        res = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True)
+                        if res.returncode == 0:
+                            pid_file.unlink(missing_ok=True)
+                            self._send_json(200, {"message": f"Stopped TUN VPN (PID {pid})."})
+                            return
+                        self._send_json(400, {"error": (res.stderr or "Failed to stop root process").strip()})
+                        return
+                except ProcessLookupError:
+                    pass
+            pid_file.unlink(missing_ok=True)
+            self._send_json(200, {"message": "Stopped."})
             return
 
         if self.path == "/api/discover":
