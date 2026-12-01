@@ -5,6 +5,7 @@ Supports both Cloudflare Global API Key (+ Email) and Scoped API Token.
 """
 
 import argparse
+import datetime
 import json
 import os
 import ssl
@@ -142,6 +143,65 @@ def build_vless_uri(worker_uuid: str, connect_host: str, sni_host: str, label: s
         }
     )
     return f"vless://{worker_uuid}@{connect_host}:443?{params}#{urllib.parse.quote(label)}"
+
+
+HISTORY_FILE = OUTPUT_DIR / "history.json"
+
+
+def load_history() -> list:
+    """Load saved deployment history from output/history.json, seeding from info.json if present."""
+    if HISTORY_FILE.exists():
+        try:
+            data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+
+    info_file = OUTPUT_DIR / "info.json"
+    uri_file = OUTPUT_DIR / "vless-uri.txt"
+    if info_file.exists() and uri_file.exists():
+        try:
+            info = json.loads(info_file.read_text(encoding="utf-8"))
+            uri = uri_file.read_text(encoding="utf-8").strip()
+            record = {
+                "worker_name": info.get("worker_name", "rr-bridge"),
+                "sni_host": info.get("sni_host", ""),
+                "connect_host": info.get("connect_host", ""),
+                "uuid": info.get("uuid", ""),
+                "vless_uri": uri,
+                "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+            HISTORY_FILE.write_text(json.dumps([record], indent=2) + "\n", encoding="utf-8")
+            return [record]
+        except Exception:
+            pass
+    return []
+
+
+def save_deployment_record(
+    worker_name: str,
+    sni_host: str,
+    connect_host: str,
+    worker_uuid: str,
+    vless_uri: str,
+) -> list:
+    """Persist a deployment record to output/history.json (newest first)."""
+    history = load_history()
+    record = {
+        "worker_name": worker_name,
+        "sni_host": sni_host,
+        "connect_host": connect_host,
+        "uuid": worker_uuid,
+        "vless_uri": vless_uri,
+        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    history = [r for r in history if r.get("uuid") != worker_uuid]
+    history.insert(0, record)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    HISTORY_FILE.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
+    return history
 
 
 def build_mihomo_yaml(worker_uuid: str, connect_host: str, sni_host: str, enable_tun: bool) -> str:
@@ -370,6 +430,7 @@ def main():
         + "\n",
         encoding="utf-8",
     )
+    save_deployment_record(worker_name, active_host, connect_host, worker_uuid, vless_uri)
 
     print("\n" + "=" * 60)
     print("Rick Rely is ready!")
