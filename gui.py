@@ -24,6 +24,7 @@ from setup import (
     WORKER_FILE,
     CloudflareClient,
     build_mihomo_yaml,
+    build_vless_pool,
     build_vless_uri,
     load_history,
     save_deployment_record,
@@ -142,10 +143,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <h3 data-i18n="resultTitle">Ready to Connect</h3>
     <div id="activeMeta" class="hint" style="margin-bottom: 14px; direction: ltr;"></div>
     <div id="qrBox" class="qr-box"></div>
-    <label data-i18n="uriLabel">VLESS URI (Import into Streisand / Hiddify / V2Box / V2Ray)</label>
+    <label data-i18n="uriLabel">VLESS Pool (Import into V2Box / Streisand / Hiddify / V2RayTun)</label>
     <div id="vlessUri" class="uri-box"></div>
     <div class="actions">
-      <button class="btn btn-primary" style="width:auto;" type="button" onclick="copyUri()" data-i18n="copyBtn">Copy VLESS URI</button>
+      <button class="btn btn-primary" style="width:auto;" type="button" onclick="copyUri()" data-i18n="copyBtn">Copy Primary VLESS</button>
+      <button class="btn btn-secondary" type="button" onclick="copyPool()" data-i18n="copyPoolBtn">Copy All Pool Configs</button>
       <a id="dlTun" class="btn btn-secondary" href="/download/mihomo-config.yaml" download="mihomo-config.yaml" data-i18n="dlTun">Download Mihomo TUN Config</a>
       <a id="dlProxy" class="btn btn-secondary" href="/download/mihomo-proxy-only.yaml" download="mihomo-proxy-only.yaml" data-i18n="dlProxy">Download Mihomo Proxy Config</a>
     </div>
@@ -198,14 +200,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <label data-i18n="proxyIpLabel">ProxyIP (optional, for Cloudflare-hosted sites)</label>
         <input id="proxyIp" data-ph="proxyIpPh" placeholder="Leave blank if not needed" />
       </div>
-      <div class="row">
-        <label data-i18n="cleanIpLabel">Clean Cloudflare IP (optional)</label>
-        <div style="display:flex; gap:8px;">
-          <input id="cleanIp" data-ph="cleanIpPh" placeholder="Leave blank to use worker domain" />
-          <button id="scanBtn" class="btn btn-secondary" style="white-space:nowrap;" type="button" onclick="scanCleanIp()" data-i18n="scanBtn">Scan IP</button>
-        </div>
-        <div id="scanMsg" class="hint" style="margin-top:4px;"></div>
-      </div>
+    </div>
+    <div class="hint" style="margin-bottom:14px;" data-i18n="autoPoolHint">
+      Clean Cloudflare IPs are scanned automatically on deploy to build a multi-IP auto-fallback pool.
     </div>
 
     <button id="deployBtn" class="btn btn-primary" type="button" onclick="deployWorker()" data-i18n="deployBtn">
@@ -221,8 +218,11 @@ const I18N = {
     title: "Rick Rely Wizard",
     historyTitle: "Saved Configs",
     resultTitle: "Ready to Connect",
-    uriLabel: "VLESS URI (Import into Streisand / Hiddify / V2Box / V2Ray)",
-    copyBtn: "Copy VLESS URI",
+    uriLabel: "VLESS Pool (Import into V2Box / Streisand / Hiddify / V2RayTun)",
+    copyBtn: "Copy Primary VLESS",
+    copyPoolBtn: "Copy All Pool Configs",
+    copiedPool: "All pool configs copied to clipboard!",
+    autoPoolHint: "Clean Cloudflare IPs are scanned automatically on deploy to build a multi-IP auto-fallback pool.",
     dlTun: "Download Mihomo TUN Config",
     dlProxy: "Download Mihomo Proxy Config",
     deployTitle: "Deploy New Cloudflare Worker",
@@ -258,8 +258,11 @@ const I18N = {
     title: "ویزارد Rick Rely",
     historyTitle: "کانفیگ‌های ذخیره‌شده (سابقه)",
     resultTitle: "آماده اتصال",
-    uriLabel: "لینک VLESS (قابل ایمپورت در Streisand / Hiddify / V2Box / V2Ray)",
-    copyBtn: "کپی لینک VLESS",
+    uriLabel: "لیست کانفیگ VLESS (قابل ایمپورت در V2Box / Streisand / Hiddify / V2RayTun)",
+    copyBtn: "کپی لینک اصلی VLESS",
+    copyPoolBtn: "کپی همه کانفیگ‌های Pool",
+    copiedPool: "همه کانفیگ‌های Pool در کلیپ‌بورد کپی شدند!",
+    autoPoolHint: "موقع دیپلوی، IPهای تمیز کلودفلر خودکار اسکن می‌شوند و چند کانفیگ با قابلیت تعویض خودکار (مثل 9router) ساخته می‌شود.",
     dlTun: "دانلود کانفیگ Mihomo (حالت TUN)",
     dlProxy: "دانلود کانفیگ Mihomo (پروکسی محلی)",
     deployTitle: "ساخت و دیپلوی ورکر جدید کلودفلر",
@@ -297,6 +300,7 @@ let currentLang = localStorage.getItem("rr_lang") || "fa";
 let historyItems = [];
 let activeUuid = "";
 let lastUri = "";
+let lastPool = [];
 
 function applyLang() {
   const dict = I18N[currentLang];
@@ -324,10 +328,12 @@ function selectConfig(item) {
   if (!item) return;
   activeUuid = item.uuid;
   lastUri = item.vless_uri;
+  lastPool = item.vless_pool || [item.vless_uri];
+  const hostsCount = (item.pool_hosts || [item.connect_host]).length;
   document.getElementById("activeMeta").textContent =
-    `Worker: https://${item.sni_host}  |  UUID: ${item.uuid}`;
+    `Worker: https://${item.sni_host}  |  Pool IPs: ${hostsCount}  |  UUID: ${item.uuid}`;
   document.getElementById("qrBox").innerHTML = item.qrSvg;
-  document.getElementById("vlessUri").textContent = item.vless_uri;
+  document.getElementById("vlessUri").textContent = lastPool.join("\n");
   document.getElementById("dlTun").href = `/download/mihomo-config.yaml?uuid=${encodeURIComponent(item.uuid)}`;
   document.getElementById("dlProxy").href = `/download/mihomo-proxy-only.yaml?uuid=${encodeURIComponent(item.uuid)}`;
   document.getElementById("resultCard").classList.add("show");
@@ -456,8 +462,7 @@ async function deployWorker() {
     apiKey: document.getElementById("apiKey").value.trim(),
     workerName: document.getElementById("workerName").value.trim() || "rr-bridge",
     customDomain: document.getElementById("customDomain").value.trim(),
-    proxyIp: document.getElementById("proxyIp").value.trim(),
-    cleanIp: document.getElementById("cleanIp").value.trim()
+    proxyIp: document.getElementById("proxyIp").value.trim()
   };
   if (!payload.apiKey) {
     status.className = "status err";
@@ -497,6 +502,14 @@ function copyUri() {
   const st = document.getElementById("copyStatus");
   st.className = "status ok";
   st.textContent = I18N[currentLang].copied;
+}
+
+function copyPool() {
+  if (!lastPool.length) return;
+  navigator.clipboard.writeText(lastPool.join("\n"));
+  const st = document.getElementById("copyStatus");
+  st.className = "status ok";
+  st.textContent = I18N[currentLang].copiedPool;
 }
 
 async function refreshVpnStatus() {
@@ -642,7 +655,11 @@ class WizardHandler(BaseHTTPRequestHandler):
                 match = next((x for x in load_history() if x.get("uuid") == target_uuid), None)
                 if match:
                     data = build_mihomo_yaml(
-                        match["uuid"], match["connect_host"], match["sni_host"], enable_tun=enable_tun
+                        match["uuid"],
+                        match["connect_host"],
+                        match["sni_host"],
+                        enable_tun=enable_tun,
+                        pool_hosts=match.get("pool_hosts"),
                     ).encode("utf-8")
             if data is None:
                 fpath = OUTPUT_DIR / fname
@@ -785,20 +802,31 @@ class WizardHandler(BaseHTTPRequestHandler):
                     self._send_json(500, {"error": "Could not determine worker hostname"})
                     return
 
-                connect_host = clean_ip or active_host
-                vless_uri = build_vless_uri(worker_uuid, connect_host, active_host, label=f"Rick-Rely ({active_host})")
+                hits = find_clean_ips(active_host, max_results=3)
+                pool_hosts = [h["ip"] for h in hits]
+                if active_host not in pool_hosts:
+                    pool_hosts.append(active_host)
+                connect_host = pool_hosts[0]
+                vless_pool = build_vless_pool(worker_uuid, active_host, pool_hosts)
+                vless_uri = vless_pool[0]
                 qr_svg = to_svg(vless_uri)
 
                 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
                 (OUTPUT_DIR / "vless-uri.txt").write_text(vless_uri + "\n", encoding="utf-8")
+                (OUTPUT_DIR / "vless-pool.txt").write_text("\n".join(vless_pool) + "\n", encoding="utf-8")
                 (OUTPUT_DIR / "vless-qr.svg").write_text(qr_svg, encoding="utf-8")
                 (OUTPUT_DIR / "mihomo-config.yaml").write_text(
-                    build_mihomo_yaml(worker_uuid, connect_host, active_host, enable_tun=True), encoding="utf-8"
+                    build_mihomo_yaml(worker_uuid, connect_host, active_host, enable_tun=True, pool_hosts=pool_hosts),
+                    encoding="utf-8",
                 )
                 (OUTPUT_DIR / "mihomo-proxy-only.yaml").write_text(
-                    build_mihomo_yaml(worker_uuid, connect_host, active_host, enable_tun=False), encoding="utf-8"
+                    build_mihomo_yaml(worker_uuid, connect_host, active_host, enable_tun=False, pool_hosts=pool_hosts),
+                    encoding="utf-8",
                 )
-                save_deployment_record(worker_name, active_host, connect_host, worker_uuid, vless_uri)
+                save_deployment_record(
+                    worker_name, active_host, connect_host, worker_uuid, vless_uri,
+                    pool_hosts=pool_hosts, vless_pool=vless_pool,
+                )
 
                 self._send_json(
                     200,

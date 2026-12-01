@@ -186,6 +186,8 @@ def save_deployment_record(
     connect_host: str,
     worker_uuid: str,
     vless_uri: str,
+    pool_hosts: list | None = None,
+    vless_pool: list | None = None,
 ) -> list:
     """Persist a deployment record to output/history.json (newest first)."""
     history = load_history()
@@ -195,6 +197,8 @@ def save_deployment_record(
         "connect_host": connect_host,
         "uuid": worker_uuid,
         "vless_uri": vless_uri,
+        "pool_hosts": pool_hosts or [connect_host],
+        "vless_pool": vless_pool or [vless_uri],
         "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
     history = [r for r in history if r.get("uuid") != worker_uuid]
@@ -204,7 +208,28 @@ def save_deployment_record(
     return history
 
 
-def build_mihomo_yaml(worker_uuid: str, connect_host: str, sni_host: str, enable_tun: bool) -> str:
+def build_vless_pool(worker_uuid: str, sni_host: str, hosts: list) -> list:
+    """Build a list of VLESS URIs across multiple Clean IPs + worker domain."""
+    seen = []
+    for h in hosts:
+        if h and h not in seen:
+            seen.append(h)
+    if sni_host not in seen:
+        seen.append(sni_host)
+    uris = []
+    for idx, h in enumerate(seen, 1):
+        label = f"Rick-Rely-{idx} ({h})"
+        uris.append(build_vless_uri(worker_uuid, h, sni_host, label=label))
+    return uris
+
+
+def build_mihomo_yaml(
+    worker_uuid: str,
+    connect_host: str,
+    sni_host: str,
+    enable_tun: bool,
+    pool_hosts: list | None = None,
+) -> str:
     if enable_tun:
         dns_and_tun = """dns:
   enable: true
@@ -226,7 +251,37 @@ tun:
         dns_and_tun = """tun:
   enable: false"""
 
-    return f"""# Rick Rely — Mihomo (Clash Meta) Configuration
+    hosts = []
+    for h in (pool_hosts or [connect_host]):
+        if h and h not in hosts:
+            hosts.append(h)
+    if sni_host not in hosts:
+        hosts.append(sni_host)
+
+    proxy_blocks = []
+    proxy_names = []
+    for idx, h in enumerate(hosts, 1):
+        name = f"Rick-Rely-{idx}"
+        proxy_names.append(name)
+        proxy_blocks.append(
+            f"""  - name: "{name}"
+    type: vless
+    server: {h}
+    port: 443
+    uuid: {worker_uuid}
+    tls: true
+    servername: {sni_host}
+    network: ws
+    ws-opts:
+      path: /
+      headers:
+        Host: {sni_host}"""
+        )
+
+    proxies_yaml = "\n".join(proxy_blocks)
+    names_yaml = "\n".join(f'      - "{n}"' for n in proxy_names)
+
+    return f"""# Rick Rely — Mihomo (Clash Meta) Auto-Pool Configuration
 mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -236,24 +291,22 @@ ipv6: false
 {dns_and_tun}
 
 proxies:
-  - name: "Rick-Rely"
-    type: vless
-    server: {connect_host}
-    port: 443
-    uuid: {worker_uuid}
-    tls: true
-    servername: {sni_host}
-    network: ws
-    ws-opts:
-      path: /
-      headers:
-        Host: {sni_host}
+{proxies_yaml}
 
 proxy-groups:
+  - name: "AUTO-POOL"
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 120
+    tolerance: 80
+    proxies:
+{names_yaml}
+
   - name: "PROXY"
     type: select
     proxies:
-      - "Rick-Rely"
+      - "AUTO-POOL"
+{names_yaml}
       - DIRECT
 
 rules:
@@ -398,36 +451,35 @@ def main():
         sys.exit(1)
 
     clean_ip = args.clean_ip
-    if args.auto_clean_ip and not clean_ip:
+    pool_hosts = []
+    if clean_ip:
+        pool_hosts = [clean_ip]
+    else:
         from scanner import find_clean_ips
-        print("Scanning for fastest Clean Cloudflare IP...")
+        print("Auto-scanning for fastest Clean Cloudflare IPs...")
         hits = find_clean_ips(active_host, max_results=3)
-        if hits:
-            clean_ip = hits[0]["ip"]
-            print(f"  -> Selected Clean IP: {clean_ip} ({hits[0]['latency_ms']} ms)")
-    elif not args.yes and not clean_ip:
-        clean_ip = prompt_input(f"Cloudflare Clean IP ('auto' to scan, Enter for {active_host}): ", "")
-        if clean_ip.lower() == "auto":
-            from scanner import find_clean_ips
-            print("Scanning for fastest Clean Cloudflare IP...")
-            hits = find_clean_ips(active_host, max_results=3)
-            clean_ip = hits[0]["ip"] if hits else ""
-            if clean_ip:
-                print(f"  -> Selected Clean IP: {clean_ip} ({hits[0]['latency_ms']} ms)")
+        pool_hosts = [h["ip"] for h in hits]
+        if pool_hosts:
+            clean_ip = pool_hosts[0]
+            print("  -> Found Clean IPs: " + ", ".join(f"{h['ip']} ({h['latency_ms']}ms)" for h in hits))
 
     connect_host = clean_ip or active_host
+    if active_host not in pool_hosts:
+        pool_hosts.append(active_host)
 
-    print("\n[5/5] Generating client configurations...")
+    print("\n[5/5] Generating multi-IP pool & client configurations...")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     from qr import to_svg, to_terminal
 
-    vless_uri = build_vless_uri(worker_uuid, connect_host, active_host, label=f"Rick-Rely ({active_host})")
-    mihomo_tun = build_mihomo_yaml(worker_uuid, connect_host, active_host, enable_tun=True)
-    mihomo_proxy = build_mihomo_yaml(worker_uuid, connect_host, active_host, enable_tun=False)
+    vless_pool = build_vless_pool(worker_uuid, active_host, pool_hosts)
+    vless_uri = vless_pool[0]
+    mihomo_tun = build_mihomo_yaml(worker_uuid, connect_host, active_host, enable_tun=True, pool_hosts=pool_hosts)
+    mihomo_proxy = build_mihomo_yaml(worker_uuid, connect_host, active_host, enable_tun=False, pool_hosts=pool_hosts)
     qr_svg = to_svg(vless_uri)
 
     (OUTPUT_DIR / "vless-uri.txt").write_text(vless_uri + "\n", encoding="utf-8")
+    (OUTPUT_DIR / "vless-pool.txt").write_text("\n".join(vless_pool) + "\n", encoding="utf-8")
     (OUTPUT_DIR / "vless-qr.svg").write_text(qr_svg, encoding="utf-8")
     (OUTPUT_DIR / "mihomo-config.yaml").write_text(mihomo_tun, encoding="utf-8")
     (OUTPUT_DIR / "mihomo-proxy-only.yaml").write_text(mihomo_proxy, encoding="utf-8")
@@ -437,6 +489,7 @@ def main():
                 "worker_name": worker_name,
                 "sni_host": active_host,
                 "connect_host": connect_host,
+                "pool_hosts": pool_hosts,
                 "workers_dev_host": workers_dev_host,
                 "uuid": worker_uuid,
             },
@@ -445,7 +498,10 @@ def main():
         + "\n",
         encoding="utf-8",
     )
-    save_deployment_record(worker_name, active_host, connect_host, worker_uuid, vless_uri)
+    save_deployment_record(
+        worker_name, active_host, connect_host, worker_uuid, vless_uri,
+        pool_hosts=pool_hosts, vless_pool=vless_pool,
+    )
 
     print("\n" + "=" * 60)
     print("Rick Rely is ready!")
