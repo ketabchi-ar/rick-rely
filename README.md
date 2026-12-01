@@ -34,14 +34,14 @@ One-click **VLESS over WebSocket + TLS** deployer for **Cloudflare Workers**, wi
    # Or Terminal CLI Wizard
    python3 setup.py
    ```
-   Enter your Cloudflare **Global API Key + Email** (or **API Token**), choose a worker name and optional custom domain, and click **Deploy**.
+2. Choose your VPN app. Install **Mihomo** with Homebrew from the wizard, or [download Happ for Mac](https://apps.apple.com/us/app/happ-proxy-utility/id6504287215?platform=mac). For a new setup, the wizard takes you to the Cloudflare form after confirming that Mihomo was installed.
 
-2. Select a saved configuration and choose one connection method.
+3. Use a saved configuration or create a Cloudflare Worker. For a new Worker, enter your **Global API Key + Email** or an **API Token**, choose a worker name and optional custom domain, and click **Deploy**.
 
-   - **Mihomo**. Install it from the panel if needed. Start full TUN for Antigravity and approve the macOS administrator prompt. Use the local proxy for applications explicitly configured for `127.0.0.1:7890`.
-   - **Happ**. [Download Happ](https://happ.info/), choose a server in the wizard, and copy it. In Happ, choose **+**, import from the clipboard, then use the main VPN button. Xray TUN can stay off. With custom routing rules, send Google traffic through the proxy.
+   - **Mihomo**. Start full TUN for Antigravity and approve the macOS administrator prompt. Use the local proxy for applications explicitly configured for `127.0.0.1:7890`.
+   - **Happ**. Choose a server in the wizard and copy it, then use **+** in Happ to import from the clipboard and connect with the main VPN button. Xray TUN can stay off. With custom routing rules, send Google traffic through the proxy.
 
-3. Connect before opening Antigravity. If it was open when you changed networks and a request fails, quit and reopen it to establish fresh connections. The wizard's Google connectivity check probes public endpoints. A message in Antigravity checks actual account and model access.
+4. Connect before opening Antigravity. If it is already open, quit it fully with **Command-Q** on macOS and reopen it once the VPN is connected. The wizard probes public endpoints. A message in Antigravity checks actual account and model access.
 
 On macOS, the CLI equivalents are `./vpn.sh start` for full TUN, `./vpn.sh start --proxy` for the local proxy, and `./vpn.sh stop` to disconnect.
 
@@ -69,8 +69,8 @@ python3 setup.py \
 - **پشتیبانی از هر دو روش احراز هویت کلودفلر:** هم **Global API Key + Email** و هم **API Token**.
 - **تولید خودکار QR Code و لینک `vless://`:** قابل اسکن مستقیم با گوشی یا ایمپورت در کلاینت‌های مک، آیفون، اندروید و ویندوز.
 - **اتصال با Mihomo روی مک.** از همان ویزارد می‌توانید با Homebrew نصبش کنید و برای آنتی‌گراویتی تونل کل سیستم را روشن کنید. در صورت نیاز، پروکسی محلی روی پورت ۷۸۹۰ هم در دسترس است.
-- **اتصال با Happ.** پروفایل را از ویزارد کپی کنید، در Happ از منوی **+** آن را از کلیپ‌بورد وارد کنید و با دکمهٔ اصلی وصل شوید. گزینهٔ **Xray TUN** می‌تواند خاموش بماند.
-- **آنتی‌گراویتی.** اول وی‌پی‌ان را وصل کنید و بعد برنامه را باز کنید. اگر موقع تغییر شبکه باز بوده و خطا می‌گیرید، آن را کامل ببندید و دوباره باز کنید.
+- **اتصال با Happ.** پروفایل را از ویزارد کپی کنید، در Happ از منوی **+** آن را از کلیپ‌بورد وارد کنید و با دکمهٔ اصلی وصل شوید. گزینهٔ **Xray TUN** می‌تواند خاموش بماند. [دانلود Happ برای مک](https://apps.apple.com/us/app/happ-proxy-utility/id6504287215?platform=mac)
+- **آنتی‌گراویتی.** اول وی‌پی‌ان را وصل کنید و بعد برنامه را باز کنید. اگر از قبل باز است، روی مک با **Command+Q** کامل ببندید و بعد از اتصال دوباره بازش کنید.
 
 ### محدودیت‌های کلودفلر (پلن رایگان)
 - **پهنای باند:** محدودیت حجم ماهانه ثابت ندارد، اما سقف **۱۰۰,۰۰۰ درخواست در روز** دارد (هر کانکشن WebSocket باز، ۱ درخواست محسوب می‌شود).

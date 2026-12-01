@@ -100,6 +100,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .btn-danger { background: rgba(239,68,68,0.12); color: #fca5a5; border: 1px solid rgba(239,68,68,0.3); padding: 6px 10px; font-size: 12px; }
   .btn:disabled { opacity: 0.6; cursor: not-allowed; }
   .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  .step-title { font-size: 19px; margin-block: 0 8px; }
+  #connection-step, #cloudflare-step, #antigravity-step { scroll-margin-block-start: 16px; }
+  .step-links { margin-block: 0 18px; }
+  .antigravity-reminder { border-inline-start: 3px solid var(--accent); }
   .connection-grid > .card { min-width: 0; }
   .connection-grid .btn { min-height: 44px; }
   .connection-grid .hint { font-size: 13px; line-height: 1.65; }
@@ -172,14 +176,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </details>
   </div>
 
-  <div class="grid connection-grid">
+  <section id="connection-step" aria-labelledby="connectionTitle">
+    <h2 id="connectionTitle" class="step-title" data-i18n="connectionTitle">1. Prepare your VPN app</h2>
+    <p class="hint" data-i18n="connectionGuide">Choose Mihomo or Happ. If you already have a saved profile, you can connect here.</p>
+    <div class="grid connection-grid">
     <section class="card" aria-labelledby="mihomoTitle">
       <h3 id="mihomoTitle" data-i18n="vpnTitle">Mihomo on macOS</h3>
       <p class="hint" data-i18n="mihomoGuide">Use full TUN for Antigravity. Use the local proxy for apps configured to connect to port 7890.</p>
       <div id="vpnStatusText" class="hint" role="status">…</div>
       <div id="mihomoInstallWrap" hidden>
         <div class="actions">
-          <button id="btnInstallMihomo" class="btn btn-secondary" type="button" onclick="vpnAction('install-mihomo')" data-i18n="btnInstallMihomo">Install Mihomo with Homebrew</button>
+          <button id="btnInstallMihomo" class="btn btn-primary" style="width:auto;" type="button" onclick="vpnAction('install-mihomo')" data-i18n="btnInstallMihomo">Install Mihomo with Homebrew</button>
           <a class="btn btn-secondary" href="https://brew.sh/" target="_blank" rel="noopener noreferrer" data-i18n="getHomebrew">Get Homebrew</a>
         </div>
       </div>
@@ -194,31 +201,28 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </section>
     <section class="card" aria-labelledby="happTitle">
       <h3 id="happTitle">Happ</h3>
+      <a class="btn btn-secondary" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215?platform=mac" target="_blank" rel="noopener noreferrer" data-i18n="getHapp">Download Happ for Mac</a>
       <p class="hint" data-i18n="happGuide">Copy a profile. In Happ, open + and import from the clipboard, then connect with the main VPN button.</p>
       <p class="hint" data-i18n="happTun">You can leave Xray TUN off. For Antigravity, route Google through Proxy if you use custom routing rules.</p>
       <label for="happProfile" data-i18n="happProfileLabel">Server profile</label>
       <select id="happProfile" dir="ltr" disabled></select>
       <div class="actions">
         <button id="btnCopyHapp" class="btn btn-primary" style="width:auto;" type="button" onclick="copyConfig(document.getElementById('happProfile').value, 'happCopyStatus', 'happCopied')" data-i18n="copyHapp" disabled>Copy Profile for Happ</button>
-        <a class="btn btn-secondary" href="https://happ.info/" target="_blank" rel="noopener noreferrer" data-i18n="getHapp">Download Happ</a>
         <button id="btnTestHapp" class="btn btn-secondary" type="button" onclick="vpnTestAntigravity(true)" data-i18n="testSystem">Test Current Connection</button>
       </div>
       <div id="happCopyStatus" class="status" role="status"></div>
       <p class="hint" data-i18n="happTestGuide">Connect Happ before running this test of the current system route.</p>
       <div id="happTestStatus" class="status" role="status"></div>
     </section>
-  </div>
-
-  <div class="card">
-    <h3 data-i18n="agTitle">Using Antigravity</h3>
-    <div class="hint" style="line-height:1.7;">
-      <p data-i18n="oneVpn">Use one VPN at a time.</p>
-      <p data-i18n="agGuide">Connect the VPN before opening Antigravity. If it was open when you switched networks and a request fails, quit and reopen it to establish fresh connections.</p>
     </div>
-  </div>
+    <nav class="actions step-links" aria-labelledby="connectionTitle">
+      <a class="btn btn-secondary" href="#cloudflare-step" data-i18n="nextCloudflare">Continue to Cloudflare</a>
+      <a class="btn btn-secondary" href="#antigravity-step" data-i18n="agReminderLink">Antigravity reminder</a>
+    </nav>
+  </section>
 
-  <div class="card">
-    <h3 data-i18n="deployTitle">Deploy New Cloudflare Worker</h3>
+  <section id="cloudflare-step" class="card" aria-labelledby="deployTitle" tabindex="-1">
+    <h2 id="deployTitle" class="step-title" data-i18n="deployTitle">2. Create your Cloudflare Worker</h2>
     <div class="grid">
       <div class="row">
         <label data-i18n="emailLabel">Cloudflare Email (for Global API Key)</label>
@@ -258,13 +262,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
       Deploy Worker &amp; Generate Config
     </button>
     <div id="status" class="status"></div>
-  </div>
+    <div id="deployNext" hidden>
+      <a class="btn btn-secondary" href="#connection-step" data-i18n="backToConnect">Return to the VPN app setup to connect</a>
+    </div>
+  </section>
+
+  <section id="antigravity-step" class="card antigravity-reminder" aria-labelledby="antigravityTitle">
+    <h2 id="antigravityTitle" class="step-title" data-i18n="agTitle">3. Connect before opening Antigravity</h2>
+    <p class="hint" data-i18n="oneVpn">Use one VPN at a time.</p>
+    <p data-i18n="agGuide">If Antigravity was already open, quit it fully with Command-Q on macOS and reopen it after the VPN is connected.</p>
+  </section>
 </div>
 
 <script>
 const I18N = {
   en: {
     title: "Rick Rely Wizard",
+    connectionTitle: "1. Prepare your VPN app",
+    connectionGuide: "Choose Mihomo or Happ. If you already have a saved profile, you can connect here.",
+    nextCloudflare: "Continue to Cloudflare",
+    backToConnect: "Return to the VPN app setup to connect",
+    agReminderLink: "Antigravity reminder",
     historyTitle: "Saved Configs",
     resultTitle: "Selected configuration",
     exportsTitle: "QR code and config downloads",
@@ -275,7 +293,7 @@ const I18N = {
     autoPoolHint: "Clean Cloudflare IPs are scanned automatically on deploy to build a multi-IP auto-fallback pool.",
     dlTun: "Download Mihomo TUN Config",
     dlProxy: "Download Mihomo Proxy Config",
-    deployTitle: "Deploy New Cloudflare Worker",
+    deployTitle: "2. Create your Cloudflare Worker",
     emailLabel: "Cloudflare Email (for Global API Key)",
     emailPh: "you@example.com (optional for API Token)",
     keyLabel: "Cloudflare API Key or Token",
@@ -296,7 +314,8 @@ const I18N = {
     vpnTitle: "Mihomo on macOS",
     mihomoGuide: "Use full TUN for Antigravity. Use the local proxy for apps configured to connect to port 7890.",
     getHomebrew: "Get Homebrew",
-    vpnMissing: "Mihomo can be installed from this panel with Homebrew.",
+    vpnMissing: "If you chose Mihomo, install it with Homebrew to get started.",
+    installingMihomo: "Installing Mihomo with Homebrew…",
     vpnReady: "Mihomo is installed.",
     vpnRunning: "Mihomo is running. Stop it before changing profiles or modes.",
     vpnNeedsConfig: "Deploy a Worker or select a saved configuration to connect.",
@@ -307,12 +326,12 @@ const I18N = {
     copyHapp: "Copy Profile for Happ",
     happCopied: "Profile copied. In Happ, choose + and import from the clipboard.",
     copyFailed: "Could not copy the profile.",
-    getHapp: "Download Happ",
+    getHapp: "Download Happ for Mac",
     testSystem: "Test Current Connection",
     happTestGuide: "Connect Happ before running this test of the current system route.",
-    agTitle: "Using Antigravity",
+    agTitle: "3. Connect before opening Antigravity",
     oneVpn: "Use one VPN at a time.",
-    agGuide: "Connect the VPN before opening Antigravity. If it was open when you switched networks and a request fails, quit and reopen it to establish fresh connections.",
+    agGuide: "If Antigravity was already open, quit it fully with Command-Q on macOS and reopen it after the VPN is connected.",
     btnStartTun: "Start Full TUN VPN",
     btnStartProxy: "Start Local Proxy (7890)",
     btnStopVpn: "Stop",
@@ -326,6 +345,11 @@ const I18N = {
   },
   fa: {
     title: "ویزارد Rick Rely",
+    connectionTitle: "۱. برنامهٔ اتصال را آماده کنید",
+    connectionGuide: "یکی از دو برنامهٔ Mihomo یا Happ را انتخاب کنید. اگر کانفیگ ذخیره‌شده دارید، می‌توانید از همین‌جا وصل شوید.",
+    nextCloudflare: "ادامه به کلودفلر",
+    backToConnect: "بازگشت به بخش اتصال",
+    agReminderLink: "یادآوری آنتی‌گراویتی",
     historyTitle: "کانفیگ‌های ذخیره‌شده (سابقه)",
     resultTitle: "کانفیگ انتخاب‌شده",
     exportsTitle: "کد QR و دانلود کانفیگ‌ها",
@@ -336,7 +360,7 @@ const I18N = {
     autoPoolHint: "موقع دیپلوی، IPهای تمیز کلودفلر خودکار اسکن می‌شوند و چند کانفیگ با قابلیت تعویض خودکار (مثل 9router) ساخته می‌شود.",
     dlTun: "دانلود کانفیگ Mihomo (حالت TUN)",
     dlProxy: "دانلود کانفیگ Mihomo (پروکسی محلی)",
-    deployTitle: "ساخت و دیپلوی ورکر جدید کلودفلر",
+    deployTitle: "۲. ورکر کلودفلر را بسازید",
     emailLabel: "ایمیل کلودفلر (برای Global API Key)",
     emailPh: "ایمیل خودتان (برای API Token اختیاری است)",
     keyLabel: "کلید Global API Key یا API Token کلودفلر",
@@ -357,7 +381,8 @@ const I18N = {
     vpnTitle: "اتصال با Mihomo روی مک",
     mihomoGuide: "برای آنتی‌گراویتی از تونل کل سیستم استفاده کنید. پروکسی محلی برای برنامه‌هایی است که روی پورت ۷۸۹۰ تنظیم شده‌اند.",
     getHomebrew: "دریافت Homebrew",
-    vpnMissing: "می‌توانید Mihomo را از همین پنل با Homebrew نصب کنید.",
+    vpnMissing: "اگر Mihomo را انتخاب کرده‌اید، اول آن را با Homebrew نصب کنید.",
+    installingMihomo: "در حال نصب Mihomo با Homebrew…",
     vpnReady: "Mihomo نصب است.",
     vpnRunning: "Mihomo روشن است. برای تغییر کانفیگ یا حالت، اول اتصال را قطع کنید.",
     vpnNeedsConfig: "برای اتصال، یک ورکر بسازید یا یک کانفیگ ذخیره‌شده را انتخاب کنید.",
@@ -368,12 +393,12 @@ const I18N = {
     copyHapp: "کپی پروفایل برای Happ",
     happCopied: "پروفایل کپی شد. در Happ دکمهٔ + را بزنید و از کلیپ‌بورد وارد کنید.",
     copyFailed: "کپی پروفایل ممکن نشد.",
-    getHapp: "دانلود Happ",
+    getHapp: "دانلود Happ برای مک",
     testSystem: "تست اتصال فعلی",
     happTestGuide: "اول Happ را وصل کنید. این تست از مسیر فعلی سیستم استفاده می‌کند.",
-    agTitle: "اتصال آنتی‌گراویتی",
+    agTitle: "۳. اول وی‌پی‌ان را وصل کنید، بعد آنتی‌گراویتی را باز کنید",
     oneVpn: "هم‌زمان فقط یک وی‌پی‌ان را وصل کنید.",
-    agGuide: "اول وی‌پی‌ان را وصل کنید، بعد آنتی‌گراویتی را باز کنید. اگر موقع تغییر شبکه باز بوده و خطا می‌گیرید، برنامه را کامل ببندید و دوباره باز کنید تا اتصال تازه بسازد.",
+    agGuide: "اگر آنتی‌گراویتی از قبل باز است، روی مک با Command+Q آن را کامل ببندید. بعد از وصل‌شدن وی‌پی‌ان، دوباره بازش کنید.",
     btnStartTun: "وصل‌کردن تونل کل سیستم",
     btnStartProxy: "وصل‌کردن پروکسی محلی (۷۸۹۰)",
     btnStopVpn: "توقف",
@@ -586,6 +611,7 @@ async function deployWorker() {
     return;
   }
   btn.disabled = true;
+  document.getElementById("deployNext").hidden = true;
   status.className = "status";
   status.textContent = dict.deploying;
   try {
@@ -604,6 +630,7 @@ async function deployWorker() {
     status.textContent = `https://${data.sniHost}\nUUID: ${data.uuid}`;
     activeUuid = data.uuid;
     await loadHistory();
+    document.getElementById("deployNext").hidden = false;
   } catch (e) {
     status.className = "status err";
     status.textContent = e.message;
@@ -634,7 +661,7 @@ function renderVpnStatus() {
   else if (vpnStatus.error) status.textContent = dict.vpnStatusError;
   else if (running) status.textContent = dict.vpnRunning;
   else status.textContent = installed ? dict.vpnReady : dict.vpnMissing;
-  if (vpnStatus && !vpnStatus.error && !activeUuid && !running) {
+  if (installed && !activeUuid && !running) {
     status.textContent += " " + dict.vpnNeedsConfig;
   }
   document.getElementById("mihomoInstallWrap").hidden = !vpnStatus || !!vpnStatus.error || installed;
@@ -660,7 +687,7 @@ async function refreshVpnStatus() {
 async function vpnAction(action) {
   const msg = document.getElementById("vpnActionMsg");
   msg.className = "status";
-  msg.textContent = "...";
+  msg.textContent = action === "install-mihomo" ? I18N[currentLang].installingMihomo : "…";
   vpnBusy = true;
   renderVpnStatus();
   try {
@@ -670,6 +697,9 @@ async function vpnAction(action) {
     msg.className = res.ok ? "status ok" : "status err";
     msg.textContent = data.message || data.error || "Done";
     await refreshVpnStatus();
+    if (action === "install-mihomo" && res.ok && vpnStatus?.mihomoInstalled && !activeUuid) {
+      document.getElementById("cloudflare-step").focus();
+    }
   } catch (e) {
     msg.className = "status err";
     msg.textContent = e.message;
