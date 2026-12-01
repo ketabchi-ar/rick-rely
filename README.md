@@ -1,6 +1,6 @@
 # Rick Rely
 
-One-click **VLESS over WebSocket + TLS** deployer for **Cloudflare Workers**, with a graphical Web Wizard, QR code generator, and ready-to-use configs for **macOS (`mihomo` TUN VPN / System Proxy)** and **Streisand / Hiddify / V2Box / V2Ray** clients.
+One-click **VLESS over WebSocket + TLS** deployer for **Cloudflare Workers**, with a web wizard and ready-to-use profiles for **Mihomo** and **Happ**. The wizard also exports VLESS links and a QR code for compatible clients.
 
 ---
 
@@ -19,19 +19,14 @@ One-click **VLESS over WebSocket + TLS** deployer for **Cloudflare Workers**, wi
 - **Zero-dependency Python 3 Wizard**: Includes both a local **Graphical Web UI** (`python3 setup.py --gui`) and a **CLI Wizard** (`python3 setup.py`) using only the Python standard library.
 - **Dual Cloudflare Auth**: Supports both **Global API Key + Email** and **Scoped API Token**.
 - **Automatic Setup**: Generates a random UUID, discovers your Cloudflare Account ID & Domains, deploys `worker.js`, and optionally binds a Custom Domain.
-- **Scannable QR Code + VLESS URI**: Generates a crisp SVG & terminal QR code (`output/vless-qr.svg`) and `vless://` link (`output/vless-uri.txt`) for **Streisand**, **Hiddify**, **V2Box**, **V2RayN**, and **V2RayU**.
-- **macOS `mihomo` (Clash Meta) Support**: Generates system-wide **TUN VPN** (`output/mihomo-config.yaml`) and local **HTTP/SOCKS5 proxy** (`output/mihomo-proxy-only.yaml`) configs managed via `./vpn.sh`.
+- **Mihomo on macOS**: Install with Homebrew from the wizard, then start a system-wide TUN VPN or a local HTTP/SOCKS5 proxy on port 7890. The CLI controls the same modes with `./vpn.sh`.
+- **Happ**: Choose and copy a server profile from the wizard, import it from the clipboard, or scan the primary profile's QR code.
 - **DNS over HTTPS**: Handles VLESS UDP port 53 DNS queries via `1.1.1.1/dns-query`.
 - **Optional `ProxyIP` fallback**: Supports routing around Cloudflare-to-Cloudflare socket restrictions.
 
 ## Quick Start (macOS / Linux)
 
-1. Install `mihomo` (optional, for system-wide TUN VPN or local proxy on macOS):
-   ```bash
-   brew install mihomo
-   ```
-
-2. Run the Graphical Web Wizard (or CLI):
+1. Run the Web Wizard or CLI.
    ```bash
    # Graphical Web Wizard (opens in browser)
    python3 setup.py --gui
@@ -41,22 +36,14 @@ One-click **VLESS over WebSocket + TLS** deployer for **Cloudflare Workers**, wi
    ```
    Enter your Cloudflare **Global API Key + Email** (or **API Token**), choose a worker name and optional custom domain, and click **Deploy**.
 
-3. Start the VPN on macOS:
-   ```bash
-   # System-wide TUN VPN (requires sudo)
-   ./vpn.sh start
+2. Select a saved configuration and choose one connection method.
 
-   # Or local HTTP/SOCKS5 proxy on 127.0.0.1:7890 (no sudo)
-   ./vpn.sh start --proxy
+   - **Mihomo**. Install it from the panel if needed. Start full TUN for Antigravity and approve the macOS administrator prompt. Use the local proxy for applications explicitly configured for `127.0.0.1:7890`.
+   - **Happ**. [Download Happ](https://happ.info/), choose a server in the wizard, and copy it. In Happ, choose **+**, import from the clipboard, then use the main VPN button. Xray TUN can stay off. With custom routing rules, send Google traffic through the proxy.
 
-   # Test tunnel exit IP
-   ./vpn.sh test
+3. Connect before opening Antigravity. If it was open when you changed networks and a request fails, quit and reopen it to establish fresh connections. The wizard's Google connectivity check probes public endpoints. A message in Antigravity checks actual account and model access.
 
-   # Stop
-   ./vpn.sh stop
-   ```
-
-4. Or scan the generated QR code / import `output/vless-uri.txt` directly into **Streisand**, **Hiddify**, **V2Box**, or **V2Ray**.
+On macOS, the CLI equivalents are `./vpn.sh start` for full TUN, `./vpn.sh start --proxy` for the local proxy, and `./vpn.sh stop` to disconnect.
 
 ## Non-Interactive CLI Usage
 
@@ -75,13 +62,15 @@ python3 setup.py \
 
 ## راهنمای فارسی (Rick Rely)
 
-**Rick Rely** یک ابزار متن‌باز و بدون وابستگی (فقط با Python 3 استاندارد) است که یک **تانل VLESS روی WebSocket + TLS** را به صورت خودکار روی **Cloudflare Workers** دیپلوی می‌کند و خروجی آماده برای **مک (`mihomo` در حالت TUN / VPN)** و **اپلیکیشن‌های V2Ray (مثل Streisand، Hiddify، V2Box)** می‌سازد.
+**Rick Rely** یک ابزار پایتون است که تونل **VLESS روی WebSocket و TLS** را روی **Cloudflare Workers** راه‌اندازی می‌کند. ویزارد، پروفایل اتصال برای **Mihomo** و **Happ** می‌سازد.
 
 ### امکانات اصلی
 - **ویزارد گرافیکی تحت وب (`python3 setup.py --gui`):** بدون نیاز به نصب هیچ پکیجی در مرورگر باز می‌شود.
 - **پشتیبانی از هر دو روش احراز هویت کلودفلر:** هم **Global API Key + Email** و هم **API Token**.
 - **تولید خودکار QR Code و لینک `vless://`:** قابل اسکن مستقیم با گوشی یا ایمپورت در کلاینت‌های مک، آیفون، اندروید و ویندوز.
-- **اجرای سریع روی مک با `mihomo`:** با `./vpn.sh start` کل ترافیک مک به صورت VPN (حالت `TUN`) عبور می‌کند و با `./vpn.sh start --proxy` پروکسی محلی روی `127.0.0.1:7890` بالا می‌آید.
+- **اتصال با Mihomo روی مک.** از همان ویزارد می‌توانید با Homebrew نصبش کنید و برای آنتی‌گراویتی تونل کل سیستم را روشن کنید. در صورت نیاز، پروکسی محلی روی پورت ۷۸۹۰ هم در دسترس است.
+- **اتصال با Happ.** پروفایل را از ویزارد کپی کنید، در Happ از منوی **+** آن را از کلیپ‌بورد وارد کنید و با دکمهٔ اصلی وصل شوید. گزینهٔ **Xray TUN** می‌تواند خاموش بماند.
+- **آنتی‌گراویتی.** اول وی‌پی‌ان را وصل کنید و بعد برنامه را باز کنید. اگر موقع تغییر شبکه باز بوده و خطا می‌گیرید، آن را کامل ببندید و دوباره باز کنید.
 
 ### محدودیت‌های کلودفلر (پلن رایگان)
 - **پهنای باند:** محدودیت حجم ماهانه ثابت ندارد، اما سقف **۱۰۰,۰۰۰ درخواست در روز** دارد (هر کانکشن WebSocket باز، ۱ درخواست محسوب می‌شود).

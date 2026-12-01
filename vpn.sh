@@ -31,7 +31,7 @@ case "$cmd" in
     fi
 
     if [[ "$flag" == "--proxy" ]]; then
-      CFG="$OUTPUT_DIR/mihomo-proxy-only.yaml"
+      CFG="${3:-$OUTPUT_DIR/mihomo-proxy-only.yaml}"
       if [[ ! -f "$CFG" ]]; then
         echo "Config not found: $CFG. Run 'python3 setup.py' first."
         exit 1
@@ -39,6 +39,11 @@ case "$cmd" in
       nohup "$MIHOMO_BIN" -d "$OUTPUT_DIR" -f "$CFG" >"$LOG_FILE" 2>&1 &
       echo $! >"$PID_FILE"
       sleep 1
+      if ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        rm -f "$PID_FILE"
+        tail -n 5 "$LOG_FILE" >&2
+        exit 1
+      fi
       echo "Started Rick Rely (HTTP/SOCKS5 proxy on 127.0.0.1:7890, PID $(cat "$PID_FILE"))."
     else
       CFG="$OUTPUT_DIR/mihomo-config.yaml"
