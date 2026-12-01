@@ -728,7 +728,7 @@ class WizardHandler(BaseHTTPRequestHandler):
                 return
             if platform.system() == "Darwin":
                 import time
-                cmd = f"'{mihomo_bin}' -d '{OUTPUT_DIR}' -f '{cfg}' </dev/null >'{log_file}' 2>&1 & echo $! >'{pid_file}'"
+                cmd = f"'{mihomo_bin}' -d '{OUTPUT_DIR}' -f '{cfg}' </dev/null >'{log_file}' 2>&1 & PID=\\$!; echo \\$PID >'{pid_file}'; chown {os.getuid()}:{os.getgid()} '{pid_file}' '{log_file}'"
                 osa = f'do shell script "{cmd}" with administrator privileges'
                 res = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True)
                 if res.returncode != 0:
